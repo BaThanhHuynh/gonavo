@@ -504,7 +504,7 @@ fn with_active<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
 
 fn paint_active() {
     let _ = with_active(|state| {
-        let _ = state.scene.draw(state.scale, |dc| {
+        let _ = state.scene.draw(state.scale, None, |dc| {
             draw_menu(dc, state);
             Ok(())
         });

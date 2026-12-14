@@ -12,6 +12,7 @@ use crate::i18n::{
 };
 use crate::icons::{self, Image, Request, Source};
 use crate::launcher::{self, Candidate, Hotkey, Kind};
+use crate::lens::{self, Pane};
 use crate::pipe::wide;
 use crate::settings::{GlassStyle, Settings};
 use crate::settings_window;
@@ -67,7 +68,7 @@ use windows::core::{BOOL, BSTR, Interface, PCWSTR};
 use windows_numerics::Vector2;
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, GlobalFree};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+use windows_sys::Win32::Graphics::Dwm::{DwmFlush, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
@@ -97,14 +98,17 @@ const FRAME_TIMER: usize = 4;
 const CLIPBOARD_TIMER: usize = 5;
 const WEB_DEBOUNCE_TIMER: usize = 6;
 const IDLE_TRIM_TIMER: usize = 7;
+const BACKDROP_TIMER: usize = 8;
 const WEB_DEBOUNCE_MS: u32 = 140;
 const IDLE_TRIM_MS: u32 = 15_000;
+const BACKDROP_MS: u32 = 500;
 const WORK_DONE: u32 = WM_APP + 1;
 const ICON_DONE: u32 = WM_APP + 2;
 const TRAY_EVENT: u32 = WM_APP + 3;
 const SHOW_LAUNCHER: u32 = WM_APP + 5;
 const OPEN_SETTINGS: u32 = WM_APP + 6;
 const SETTINGS_CHANGED: u32 = WM_APP + 9;
+const LIVE_TICK: u32 = WM_APP + 10;
 static SETTINGS_AT_START: AtomicBool = AtomicBool::new(false);
 static UPDATED_AT_START: AtomicBool = AtomicBool::new(false);
 const MENU_OPEN: usize = 1;
@@ -148,6 +152,11 @@ const CELL_W: f32 = (WIDTH - GRID_PAD * 2.0) / COLUMNS as f32;
 const CELL_H: f32 = 102.0;
 const APP_ICON: f32 = 64.0;
 const RULE_GAP: f32 = 15.0;
+const LIGHT_FROST: f32 = 4.0;
+const MELT: f32 = 12.0;
+const BUD: f32 = 26.0;
+const BUD_MELT: f32 = 48.0;
+const ARRIVE_ZOOM: f32 = 1.03;
 const RECENT_LIMIT: usize = 40;
 const RECENT_TTL: Duration = Duration::from_secs(5);
 const APPS_TTL: Duration = Duration::from_secs(60);
@@ -314,6 +323,7 @@ enum Update {
     Results(Work, Duration, io::Result<Vec<Candidate>>),
     Web(u64, String, Vec<String>),
     ReleaseStatus,
+    Backdrop(Option<lens::Backdrop>, Duration),
 }
 
 enum Icon {
@@ -321,6 +331,18 @@ enum Icon {
     Raw(Image),
     Ready(ID2D1Bitmap1),
     Missing,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Optics {
+    refract: f32,
+    band: f32,
+    bar_frost: f32,
+    panel_frost: f32,
+    magnify: f32,
+    split: f32,
+    sheen: f32,
+    tint: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -344,6 +366,7 @@ struct Theme {
     accent: D2D1_COLOR_F,
     chip: D2D1_COLOR_F,
     tile: D2D1_COLOR_F,
+    optics: Optics,
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -400,6 +423,10 @@ struct Ui {
     chip_rects: RefCell<Vec<D2D_RECT_F>>,
     selected: Cell<usize>,
     highlight: Cell<Option<D2D_RECT_F>>,
+    highlight_speed: Cell<[f32; 4]>,
+    sheet: Cell<Option<Spring>>,
+    melt: Cell<Spring>,
+    still: Cell<bool>,
     mode: Cell<Mode>,
     slots: RefCell<Vec<(Slot, D2D_RECT_F)>>,
     content: Cell<f32>,
@@ -435,6 +462,12 @@ struct Ui {
     incoming: Receiver<Update>,
     updates: Sender<Update>,
     web_outgoing: Sender<(u64, String, Language)>,
+    backdrop_outgoing: Sender<(i32, i32, i32, i32)>,
+    backdrop_pending: Cell<bool>,
+    live_running: Arc<AtomicBool>,
+    live_pending: Arc<AtomicBool>,
+    live_wake: Sender<()>,
+    live_started: Cell<Instant>,
     web_pending: RefCell<Option<(u64, String, Language)>>,
     web_query: RefCell<String>,
     web_suggestions: RefCell<Vec<String>>,
@@ -520,6 +553,10 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
     let (outgoing, work) = mpsc::channel();
     let (updates, incoming) = mpsc::channel();
     let (web_outgoing, web_work) = mpsc::channel::<(u64, String, Language)>();
+    let (backdrop_outgoing, backdrop_work) = mpsc::channel::<(i32, i32, i32, i32)>();
+    let (live_wake, live_woken) = mpsc::channel::<()>();
+    let live_running = Arc::new(AtomicBool::new(false));
+    let live_pending = Arc::new(AtomicBool::new(false));
     let trace = std::env::var_os("GONAVO_UI_TIMING_FILE")
         .map(|path| OpenOptions::new().append(true).create(true).open(path))
         .transpose()?;
@@ -551,6 +588,10 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         chip_rects: RefCell::new(Vec::new()),
         selected: Cell::new(0),
         highlight: Cell::new(None),
+        highlight_speed: Cell::new([0.0; 4]),
+        sheet: Cell::new(None),
+        melt: Cell::new(Spring::at(MELT)),
+        still: Cell::new(reduced_motion()),
         mode: Cell::new(Mode::Search),
         slots: RefCell::new(Vec::new()),
         content: Cell::new(0.0),
@@ -586,6 +627,12 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         incoming,
         updates: updates.clone(),
         web_outgoing,
+        backdrop_outgoing,
+        backdrop_pending: Cell::new(false),
+        live_running: live_running.clone(),
+        live_pending: live_pending.clone(),
+        live_wake,
+        live_started: Cell::new(Instant::now()),
         web_pending: RefCell::new(None),
         web_query: RefCell::new(String::new()),
         web_suggestions: RefCell::new(Vec::new()),
@@ -647,11 +694,52 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         scene_result = Scene::new(windows::Win32::Foundation::HWND(hwnd), width, height, 2);
     }
     let scene = scene_result.map_err(io::Error::other)?;
+    scene.enable_lens();
     ui.scene.replace(Some(scene));
     ui.icon_channel.replace(Some(icons::spawn(hwnd, ICON_DONE)));
     ui.add_tray();
     let registered = ui.register_hotkey();
     let handle = hwnd as usize;
+    let (ticking, ticked) = (live_running.clone(), live_pending.clone());
+    thread::spawn(move || {
+        while live_woken.recv().is_ok() {
+            while ticking.load(Ordering::Acquire) {
+                let composed = unsafe { DwmFlush() } >= 0;
+                if !composed {
+                    thread::sleep(Duration::from_millis(16));
+                }
+                if !ticked.swap(true, Ordering::AcqRel) {
+                    unsafe { PostMessageW(handle as HWND, LIVE_TICK, 0, 0) };
+                }
+            }
+        }
+    });
+    let backdrop_updates = updates.clone();
+    thread::spawn(move || {
+        while let Ok(job) = backdrop_work.recv() {
+            let (left, top, width, height) = backdrop_work.try_iter().last().unwrap_or(job);
+            let started = Instant::now();
+            let window = handle as HWND;
+            let shown = unsafe { IsWindowVisible(window) } != 0;
+            if shown {
+                unsafe {
+                    SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE);
+                    DwmFlush();
+                }
+            }
+            let backdrop = lens::capture(left, top, width, height);
+            if shown {
+                unsafe { SetWindowDisplayAffinity(window, WDA_NONE) };
+            }
+            if backdrop_updates
+                .send(Update::Backdrop(backdrop, started.elapsed()))
+                .is_err()
+            {
+                return;
+            }
+            unsafe { PostMessageW(window, WORK_DONE, 0, 0) };
+        }
+    });
     let web_updates = updates.clone();
     thread::spawn(move || {
         while let Ok(job) = web_work.recv() {
@@ -904,6 +992,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
             }
         }
         WORK_DONE => ui.receive(),
+        LIVE_TICK => {
+            ui.live_pending.store(false, Ordering::Release);
+            let open = matches!(ui.presence.get(), Presence::Open | Presence::Opening(_));
+            if open && !ui.dragging.get() {
+                ui.poll_live();
+            } else {
+                ui.stop_live();
+            }
+        }
         ICON_DONE => ui.receive_icons(),
         SHOW_LAUNCHER => {
             if !ui.dragging.get() {
@@ -965,6 +1062,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
                 unsafe { KillTimer(hwnd, WEB_DEBOUNCE_TIMER) };
                 if let Some(job) = ui.web_pending.borrow_mut().take() {
                     let _ = ui.web_outgoing.send(job);
+                }
+            }
+            BACKDROP_TIMER => {
+                let open = matches!(ui.presence.get(), Presence::Open | Presence::Opening(_));
+                if open && !ui.dragging.get() {
+                    ui.request_backdrop();
+                } else {
+                    unsafe { KillTimer(hwnd, BACKDROP_TIMER) };
                 }
             }
             IDLE_TRIM_TIMER => {
@@ -1225,6 +1330,184 @@ impl Ui {
             )
         };
         self.invalidate();
+    }
+
+    fn start_live(&self) -> bool {
+        let scene = self.scene.borrow();
+        let Some(scene) = scene.as_ref() else {
+            return false;
+        };
+        if !self.theme.get().glass || !scene.has_lens() {
+            return false;
+        }
+        let hwnd = self.hwnd.get();
+        if unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) } == 0 {
+            return false;
+        }
+        let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        let live = scene.start_live(windows::Win32::Graphics::Gdi::HMONITOR(monitor));
+        if !live {
+            unsafe { SetWindowDisplayAffinity(hwnd, WDA_NONE) };
+        }
+        live
+    }
+
+    fn stop_live(&self) {
+        self.live_running.store(false, Ordering::Release);
+        if let Some(scene) = self.scene.borrow().as_ref()
+            && scene.is_live()
+        {
+            scene.stop_live();
+            unsafe { SetWindowDisplayAffinity(self.hwnd.get(), WDA_NONE) };
+        }
+    }
+
+    fn forget_backdrop(&self) {
+        self.stop_live();
+        if let Some(scene) = self.scene.borrow().as_ref() {
+            scene.release_backdrop();
+        }
+    }
+
+    fn poll_live(&self) {
+        let started = Instant::now();
+        let mut window = RECT::default();
+        unsafe { GetWindowRect(self.hwnd.get(), &mut window) };
+        let area = (
+            window.left,
+            window.top,
+            window.right - window.left,
+            window.bottom - window.top,
+        );
+        let scale = self.scale();
+        let heavy = self.theme.get().blur * scale;
+        let polled = match self.scene.borrow().as_ref() {
+            Some(scene) => scene.poll_live(area, LIGHT_FROST * scale, heavy),
+            None => return,
+        };
+        if let (Some(trace), Ok(changed)) = (self.trace.borrow_mut().as_mut(), &polled) {
+            let _ = writeln!(
+                trace,
+                "live,{},{},{}",
+                self.live_started.get().elapsed().as_micros(),
+                *changed as u8,
+                started.elapsed().as_micros()
+            );
+        }
+        match polled {
+            Ok(false) => {}
+            Ok(true) => self.render(),
+            Err(_) => {
+                if !self.start_live() {
+                    self.stop_live();
+                    unsafe { SetTimer(self.hwnd.get(), BACKDROP_TIMER, BACKDROP_MS, None) };
+                    self.request_backdrop();
+                }
+            }
+        }
+    }
+
+    fn request_backdrop(&self) {
+        let lens = self.scene.borrow().as_ref().is_some_and(Scene::has_lens);
+        if !self.theme.get().glass || !lens || self.backdrop_pending.replace(true) {
+            return;
+        }
+        let mut window = RECT::default();
+        unsafe { GetWindowRect(self.hwnd.get(), &mut window) };
+        let job = (
+            window.left,
+            window.top,
+            window.right - window.left,
+            window.bottom - window.top,
+        );
+        if self.backdrop_outgoing.send(job).is_err() {
+            self.backdrop_pending.set(false);
+        }
+    }
+
+    fn receive_backdrop(&self, backdrop: Option<lens::Backdrop>, took: Duration) {
+        self.backdrop_pending.set(false);
+        let open = matches!(self.presence.get(), Presence::Open | Presence::Opening(_));
+        let Some(backdrop) = backdrop.filter(|_| open && self.theme.get().glass) else {
+            return;
+        };
+        let started = Instant::now();
+        self.luminance.set(backdrop.luminance);
+        let scale = self.scale();
+        let heavy = self.theme.get().blur * scale;
+        if let Some(scene) = self.scene.borrow().as_ref() {
+            scene.set_backdrop(&backdrop, LIGHT_FROST * scale, heavy);
+        }
+        if let Some(trace) = self.trace.borrow_mut().as_mut() {
+            let _ = writeln!(
+                trace,
+                "backdrop,{},{}",
+                took.as_micros(),
+                started.elapsed().as_micros()
+            );
+        }
+        self.render();
+    }
+
+    fn glass_frame(
+        &self,
+        theme: Theme,
+        tint: D2D1_COLOR_F,
+        bottom: f32,
+        alpha: f32,
+        pointer: Option<(f32, f32)>,
+    ) -> lens::Frame {
+        let scale = self.scale();
+        let optics = theme.optics;
+        let mix = |a: f32, b: f32| (a + b) * 0.5;
+        let bar = Pane {
+            left: 0.0,
+            top: 0.0,
+            width: WIDTH * scale,
+            height: BAR * scale,
+            radius: BAR / 2.0 * scale,
+            melt: 0.0,
+            opacity: 1.0,
+            band: optics.band * scale,
+            refract: optics.refract * scale,
+            frost: optics.bar_frost,
+            magnify: optics.magnify,
+            rim: theme.rim_strength,
+            tint: D2D1_COLOR_F {
+                r: mix(theme.bar_top.r, theme.bar_bottom.r),
+                g: mix(theme.bar_top.g, theme.bar_bottom.g),
+                b: mix(theme.bar_top.b, theme.bar_bottom.b),
+                a: tint.a * optics.tint,
+            },
+        };
+        let mut panes = vec![bar];
+        if self.panel_visible() && alpha > 0.0 {
+            panes.push(Pane {
+                top: PANEL_TOP * scale,
+                height: (bottom - PANEL_TOP).max(0.0) * scale,
+                radius: PANEL_RADIUS.min((bottom - PANEL_TOP).max(0.0) / 2.0) * scale,
+                melt: self.melt.get().x.max(0.0) * scale,
+                opacity: alpha,
+                refract: optics.refract * 1.1 * scale,
+                frost: optics.panel_frost,
+                magnify: optics.magnify * 0.5,
+                tint: D2D1_COLOR_F {
+                    a: tint.a * optics.tint,
+                    ..tint
+                },
+                ..bar
+            });
+        }
+        lens::Frame {
+            panes,
+            pointer: pointer.map(|(x, y)| (x * scale, y * scale)),
+            dark: theme.dark,
+            scale,
+            split: optics.split,
+            vibrance: theme.vibrance.min(1.45),
+            sheen: optics.sheen,
+            rim_width: 1.4,
+        }
     }
 
     fn measure_backdrop(&self) {
@@ -1574,7 +1857,13 @@ impl Ui {
         self.theme.set(theme(self.settings.borrow().glass_style));
         self.place();
         if unsafe { IsWindowVisible(hwnd) } == 0 {
+            if let Some(scene) = self.scene.borrow().as_ref() {
+                scene.release_backdrop();
+            }
             self.measure_backdrop();
+            self.start_live();
+            self.still.set(reduced_motion());
+            self.sheet.set(None);
         }
         self.presence.set(Presence::Opening(Instant::now()));
         unsafe {
@@ -1585,6 +1874,15 @@ impl Ui {
                 SendMessageW(self.edit.get(), EM_SETSEL, 0, -1);
             }
             SetTimer(hwnd, CARET_TIMER, 530, None);
+        }
+        if self.scene.borrow().as_ref().is_some_and(Scene::is_live) {
+            self.live_started.set(Instant::now());
+            self.live_running.store(true, Ordering::Release);
+            let _ = self.live_wake.send(());
+            self.poll_live();
+        } else {
+            unsafe { SetTimer(hwnd, BACKDROP_TIMER, BACKDROP_MS, None) };
+            self.request_backdrop();
         }
         self.caret_on.set(true);
         self.sync_field();
@@ -1604,7 +1902,9 @@ impl Ui {
         unsafe {
             KillTimer(self.hwnd.get(), CARET_TIMER);
             KillTimer(self.hwnd.get(), WEB_DEBOUNCE_TIMER);
+            KillTimer(self.hwnd.get(), BACKDROP_TIMER);
         }
+        self.stop_live();
         self.web_pending.borrow_mut().take();
         self.cursor.set(None);
         self.settings_hover.set(false);
@@ -1620,7 +1920,9 @@ impl Ui {
         unsafe {
             KillTimer(hwnd, CARET_TIMER);
             KillTimer(hwnd, WEB_DEBOUNCE_TIMER);
+            KillTimer(hwnd, BACKDROP_TIMER);
         }
+        self.stop_live();
         self.web_pending.borrow_mut().take();
         self.cursor.set(None);
         self.settings_hover.set(false);
@@ -1647,7 +1949,11 @@ impl Ui {
         unsafe {
             KillTimer(hwnd, CARET_TIMER);
             KillTimer(hwnd, WEB_DEBOUNCE_TIMER);
+            KillTimer(hwnd, BACKDROP_TIMER);
             ShowWindow(hwnd, SW_HIDE);
+        }
+        self.forget_backdrop();
+        unsafe {
             SetTimer(hwnd, IDLE_TRIM_TIMER, IDLE_TRIM_MS, None);
         }
         self.web_pending.borrow_mut().take();
@@ -1694,6 +2000,7 @@ impl Ui {
             icons.shrink_to_fit();
         }
         if let Some(scene) = self.scene.borrow().as_ref() {
+            scene.release_backdrop();
             scene.trim();
         }
         broker::compact_heap();
@@ -1875,6 +2182,7 @@ impl Ui {
                     ShowWindow(hwnd, SW_HIDE);
                     SetTimer(hwnd, CLIPBOARD_TIMER, 30, None);
                 }
+                self.forget_backdrop();
                 self.presence.set(Presence::Hidden);
                 self.clipboard_wait.set(0);
                 return;
@@ -2049,6 +2357,7 @@ impl Ui {
                     }
                 }
                 Update::ReleaseStatus => self.sync_update(),
+                Update::Backdrop(backdrop, took) => self.receive_backdrop(backdrop, took),
                 _ => {}
             }
         }
@@ -2331,6 +2640,13 @@ impl Ui {
         self.content.get()
     }
 
+    fn sheet_bottom(&self) -> f32 {
+        let bottom = self.panel_bottom();
+        self.sheet
+            .get()
+            .map_or(bottom, |sheet| sheet.x.max(PANEL_TOP + 1.0))
+    }
+
     fn panel_bottom(&self) -> f32 {
         let top = self.list_top();
         top + (LIST_MAX - (top - BAR - 1.0)).min(self.content_height())
@@ -2460,23 +2776,36 @@ impl Ui {
             }
         };
         let mut moving = false;
+        let still = self.still.get();
         match self.slot(self.selected.get()) {
             Some((slot, area)) if self.highlight_visible() => {
                 let target = slot.highlight(area);
                 let current = self.highlight.get().unwrap_or(target);
-                let (left, a) = ease_to(current.left, target.left, 0.05);
-                let (top, b) = ease_to(current.top, target.top, 0.05);
-                let (right, c) = ease_to(current.right, target.right, 0.05);
-                let (bottom, d) = ease_to(current.bottom, target.bottom, 0.05);
+                let speed = self.highlight_speed.get();
+                let mut edges = [
+                    (current.left, target.left),
+                    (current.top, target.top),
+                    (current.right, target.right),
+                    (current.bottom, target.bottom),
+                ]
+                .map(|(x, target)| (Spring { x, v: 0.0 }, target));
+                for (index, (spring, target)) in edges.iter_mut().enumerate() {
+                    spring.v = speed[index];
+                    moving |= spring.toward(*target, TRAVEL, dt, still);
+                }
+                self.highlight_speed.set(edges.map(|(spring, _)| spring.v));
+                let [left, top, right, bottom] = edges.map(|(spring, _)| spring.x);
                 self.highlight.set(Some(D2D_RECT_F {
                     left,
                     top,
                     right,
                     bottom,
                 }));
-                moving |= a || b || c || d;
             }
-            _ => self.highlight.set(None),
+            _ => {
+                self.highlight.set(None);
+                self.highlight_speed.set([0.0; 4]);
+            }
         }
         let (scroll, c) = ease_to(self.scroll_now.get(), self.scroll.get(), 0.06);
         self.scroll_now.set(scroll);
@@ -2484,9 +2813,23 @@ impl Ui {
         if let Some(start) = self.panel_in.get() {
             moving |= now < start + Duration::from_millis(160);
         }
+        if self.panel_visible() && self.panel_alpha() > 0.0 {
+            let target = self.panel_bottom();
+            let mut sheet = self.sheet.get().unwrap_or_else(|| {
+                self.melt.set(Spring::at(BUD_MELT));
+                Spring::at((PANEL_TOP + BUD).min(target))
+            });
+            moving |= sheet.toward(target, GROW, dt, still);
+            self.sheet.set(Some(sheet));
+            let mut melt = self.melt.get();
+            moving |= melt.toward(MELT, SETTLE, dt, still);
+            self.melt.set(melt);
+        } else {
+            self.sheet.set(None);
+        }
         match self.presence.get() {
             Presence::Opening(at) => {
-                if at.elapsed() >= Duration::from_millis(300) {
+                if at.elapsed() >= Duration::from_millis(ARRIVE_MS) {
                     self.presence.set(Presence::Open);
                 } else {
                     moving = true;
@@ -2496,6 +2839,7 @@ impl Ui {
                 if at.elapsed() >= Duration::from_millis(100) {
                     self.presence.set(Presence::Hidden);
                     unsafe { ShowWindow(self.hwnd.get(), SW_HIDE) };
+                    self.forget_backdrop();
                     return false;
                 }
                 moving = true;
@@ -2511,8 +2855,12 @@ impl Ui {
             Presence::Open => (1.0, 1.0),
             Presence::Opening(at) => {
                 let t = at.elapsed().as_secs_f32();
-                let fade = 1.0 - (1.0 - (t / 0.08).min(1.0)).powi(3);
-                (fade, 0.98 + 0.02 * out_expo((t / 0.30).min(1.0)))
+                let fade = 1.0 - (1.0 - (t / 0.09).min(1.0)).powi(3);
+                if self.still.get() {
+                    (fade, 1.0)
+                } else {
+                    (fade, ARRIVE.settle(ARRIVE_ZOOM, 1.0, t))
+                }
             }
             Presence::Closing(at) => {
                 let u = (at.elapsed().as_secs_f32() / 0.10).min(1.0);
@@ -3148,7 +3496,7 @@ impl Ui {
         let scale = self.scale();
         let panel = self.panel_visible();
         let alpha = self.panel_alpha();
-        let bottom = self.panel_bottom();
+        let bottom = self.sheet_bottom();
         let mut tint = theme.panel;
         if theme.glass {
             let lum = self.luminance.get();
@@ -3161,8 +3509,9 @@ impl Ui {
             };
         }
         let (fade, zoom) = self.presence();
+        let refracting = theme.glass && self.scene.borrow().as_ref().is_some_and(Scene::refracts);
         if let Some(scene) = self.scene.borrow_mut().as_mut() {
-            if theme.glass {
+            if theme.glass && !refracting {
                 let _ = scene.set_frost(theme.blur, theme.vibrance);
             }
             let bar = Shape {
@@ -3179,8 +3528,9 @@ impl Ui {
                 height: (bottom - PANEL_TOP) * scale,
                 radius: PANEL_RADIUS * scale,
             };
-            let _ = scene.set_glass(0, theme.glass.then_some(bar));
-            let _ = scene.set_glass(1, (theme.glass && panel).then_some(sheet));
+            let composed = theme.glass && !refracting;
+            let _ = scene.set_glass(0, composed.then_some(bar));
+            let _ = scene.set_glass(1, (composed && panel).then_some(sheet));
             let _ = scene.set_tint(0, tint);
             let _ = scene.set_tint(1, tint);
             let _ = scene.set_opacity(1, alpha);
@@ -3225,20 +3575,23 @@ impl Ui {
         } else {
             None
         };
-        let result = scene.draw(scale, |context| {
+        let glass = refracting.then(|| self.glass_frame(theme, tint, bottom, alpha, pointer));
+        let result = scene.draw(scale, glass.as_ref(), |context| {
             unsafe { context.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) };
             let painter = Painter::new(context, theme)?;
             let bar = rect(0.0, 0.0, WIDTH, BAR);
             if !theme.glass {
                 painter.round(bar, BAR / 2.0, theme.bar_top)?;
             }
-            let fill = painter.gradient(
-                (0.0, 0.0),
-                (0.0, BAR),
-                &[(0.0, theme.bar_top), (1.0, theme.bar_bottom)],
-            )?;
-            painter.round_with(bar, BAR / 2.0, &fill);
-            if theme.liquid {
+            if !refracting {
+                let fill = painter.gradient(
+                    (0.0, 0.0),
+                    (0.0, BAR),
+                    &[(0.0, theme.bar_top), (1.0, theme.bar_bottom)],
+                )?;
+                painter.round_with(bar, BAR / 2.0, &fill);
+            }
+            if theme.liquid && !refracting {
                 let sheen = painter.gradient(
                     (0.0, 0.0),
                     (0.0, BAR),
@@ -3251,7 +3604,7 @@ impl Ui {
                 )?;
                 painter.round_with(bar, BAR / 2.0, &sheen);
             }
-            if theme.rim_strength > 0.0 {
+            if theme.rim_strength > 0.0 && !refracting {
                 painter.rim(bar, BAR / 2.0, theme.rim_strength, pointer)?;
             }
             self.draw_field(&painter)?;
@@ -3261,7 +3614,7 @@ impl Ui {
                 if !theme.glass {
                     painter.round(sheet, PANEL_RADIUS, theme.panel)?;
                 }
-                if theme.liquid {
+                if theme.liquid && !refracting {
                     let sheen = painter.gradient(
                         (0.0, sheet.top),
                         (0.0, sheet.bottom),
@@ -3274,7 +3627,7 @@ impl Ui {
                     )?;
                     painter.round_with(sheet, PANEL_RADIUS, &sheen);
                 }
-                if theme.rim_strength > 0.0 {
+                if theme.rim_strength > 0.0 && !refracting {
                     painter.rim(sheet, PANEL_RADIUS, theme.rim_strength, pointer)?;
                 }
                 if chips {
@@ -3428,7 +3781,11 @@ impl Ui {
             }
             let width = area.right - area.left;
             let layout = fonts.layout(&label, &fonts.chip, width, CHIP_HALF * 2.0)?;
-            let color = if on { theme.selected_text } else { theme.text };
+            let color = if on {
+                color(1.0, 1.0, 1.0, 1.0)
+            } else {
+                theme.text
+            };
             painter.text(&layout, area.left, area.top, color)?;
         }
         self.chip_rects.replace(areas);
@@ -4112,6 +4469,86 @@ fn rect(left: f32, top: f32, width: f32, height: f32) -> D2D_RECT_F {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Motion {
+    period: f32,
+    damping: f32,
+}
+
+const TRAVEL: Motion = Motion {
+    period: 0.30,
+    damping: 0.78,
+};
+const GROW: Motion = Motion {
+    period: 0.34,
+    damping: 0.72,
+};
+const SETTLE: Motion = Motion {
+    period: 0.42,
+    damping: 0.9,
+};
+const ARRIVE: Motion = Motion {
+    period: 0.36,
+    damping: 0.62,
+};
+const ARRIVE_MS: u64 = 420;
+
+impl Motion {
+    fn settle(self, from: f32, to: f32, t: f32) -> f32 {
+        let omega = std::f32::consts::TAU / self.period;
+        let zeta = self.damping.clamp(0.05, 0.999);
+        let damped = omega * (1.0 - zeta * zeta).sqrt();
+        let decay = (-zeta * omega * t).exp();
+        to + (from - to) * decay * ((damped * t).cos() + zeta * omega / damped * (damped * t).sin())
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct Spring {
+    x: f32,
+    v: f32,
+}
+
+impl Spring {
+    fn at(x: f32) -> Self {
+        Self { x, v: 0.0 }
+    }
+
+    fn toward(&mut self, target: f32, motion: Motion, dt: f32, still: bool) -> bool {
+        if still {
+            *self = Self::at(target);
+            return false;
+        }
+        let omega = std::f32::consts::TAU / motion.period;
+        let mut left = dt.max(0.0);
+        while left > 0.0 {
+            let h = left.min(1.0 / 240.0);
+            let pull = -omega * omega * (self.x - target) - 2.0 * motion.damping * omega * self.v;
+            self.v += pull * h;
+            self.x += self.v * h;
+            left -= h;
+        }
+        if (self.x - target).abs() < 0.2 && self.v.abs() < 2.0 {
+            *self = Self::at(target);
+            return false;
+        }
+        true
+    }
+}
+
+fn reduced_motion() -> bool {
+    let mut animate: i32 = 1;
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut animate as *mut i32).cast(),
+            0,
+        )
+    };
+    read != 0 && animate == 0
+}
+
 fn ease(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     1.0 - (1.0 - t).powi(3)
@@ -4382,6 +4819,7 @@ fn theme(style: GlassStyle) -> Theme {
             accent: system_color(COLOR_HIGHLIGHT),
             chip: system_color(COLOR_BTNFACE),
             tile: system_color(COLOR_BTNFACE),
+            optics: Optics::default(),
         };
     }
     let white = |a| color(1.0, 1.0, 1.0, a);
@@ -4406,6 +4844,16 @@ fn theme(style: GlassStyle) -> Theme {
             accent: color(0.04, 0.45, 0.96, 1.0),
             chip: white(0.07),
             tile: white(0.08),
+            optics: Optics {
+                refract: 9.0,
+                band: 18.0,
+                bar_frost: 1.4,
+                panel_frost: 1.8,
+                magnify: 0.03,
+                split: 0.04,
+                sheen: 0.5,
+                tint: 1.0,
+            },
         },
         GlassStyle::Liquid => Theme {
             glass: true,
@@ -4427,6 +4875,16 @@ fn theme(style: GlassStyle) -> Theme {
             accent: color(0.08, 0.52, 1.0, 1.0),
             chip: white(0.10),
             tile: white(0.11),
+            optics: Optics {
+                refract: 12.0,
+                band: 20.0,
+                bar_frost: 1.0,
+                panel_frost: 1.45,
+                magnify: 0.06,
+                split: 0.08,
+                sheen: 1.0,
+                tint: 0.85,
+            },
         },
         GlassStyle::Light => Theme {
             glass: true,
@@ -4444,10 +4902,20 @@ fn theme(style: GlassStyle) -> Theme {
             muted: color(0.24, 0.26, 0.30, 0.72),
             placeholder: color(0.28, 0.30, 0.35, 0.58),
             selection: color(0.04, 0.45, 0.96, 0.16),
-            selected_text: white(1.0),
+            selected_text: color(0.03, 0.04, 0.06, 1.0),
             accent: color(0.04, 0.45, 0.96, 1.0),
             chip: color(0.0, 0.0, 0.0, 0.06),
             tile: color(0.0, 0.0, 0.0, 0.07),
+            optics: Optics {
+                refract: 10.0,
+                band: 20.0,
+                bar_frost: 1.2,
+                panel_frost: 1.65,
+                magnify: 0.04,
+                split: 0.05,
+                sheen: 0.8,
+                tint: 1.0,
+            },
         },
         GlassStyle::Lite => Theme {
             glass: false,
@@ -4469,6 +4937,7 @@ fn theme(style: GlassStyle) -> Theme {
             accent: color(0.04, 0.45, 0.96, 1.0),
             chip: white(0.08),
             tile: white(0.09),
+            optics: Optics::default(),
         },
     }
 }
