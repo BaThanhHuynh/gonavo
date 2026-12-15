@@ -74,6 +74,7 @@ pub struct Settings {
     pub excluded: String,
     pub web_suggestions: bool,
     pub update_check: bool,
+    pub confirm_actions: bool,
     pub language: LanguageSetting,
     pub glass_style: GlassStyle,
 }
@@ -85,6 +86,7 @@ impl Default for Settings {
             excluded: String::new(),
             web_suggestions: true,
             update_check: true,
+            confirm_actions: true,
             language: LanguageSetting::Auto,
             glass_style: GlassStyle::Liquid,
         }
@@ -123,6 +125,9 @@ impl Settings {
                 "update_check" => {
                     settings.update_check = value != "0" && !value.eq_ignore_ascii_case("false");
                 }
+                "confirm_actions" => {
+                    settings.confirm_actions = value != "0" && !value.eq_ignore_ascii_case("false");
+                }
                 "language" => {
                     settings.language = LanguageSetting::parse(value);
                 }
@@ -141,11 +146,12 @@ impl Settings {
 
     pub fn render(&self) -> String {
         format!(
-            "hotkey={}\nexcluded={}\nweb_suggestions={}\nupdate_check={}\nlanguage={}\nglass_style={}\n",
+            "hotkey={}\nexcluded={}\nweb_suggestions={}\nupdate_check={}\nconfirm_actions={}\nlanguage={}\nglass_style={}\n",
             self.hotkey,
             self.excluded,
             if self.web_suggestions { 1 } else { 0 },
             if self.update_check { 1 } else { 0 },
+            if self.confirm_actions { 1 } else { 0 },
             self.language.code(),
             self.glass_style.code()
         )
@@ -284,6 +290,7 @@ mod tests {
         assert!(settings.searches(std::path::Path::new(r"C:\Windows")));
         assert!(settings.web_suggestions);
         assert!(settings.update_check);
+        assert!(settings.confirm_actions);
         assert_eq!(settings.glass_style, GlassStyle::Liquid);
     }
 
@@ -294,18 +301,22 @@ mod tests {
             excluded: "EF".to_owned(),
             web_suggestions: false,
             update_check: false,
+            confirm_actions: false,
             language: LanguageSetting::Fixed(Language::Ja),
             glass_style: GlassStyle::Liquid,
         };
         assert_eq!(Settings::parse(&settings.render()), settings);
         assert_eq!(Settings::parse("hotkey=Space\n").hotkey, "Alt+Space");
-        let parsed =
-            Settings::parse("excluded=e, f\nweb_suggestions=0\nlanguage=ru\nglass_style=light\n");
+        let parsed = Settings::parse(
+            "excluded=e, f\nweb_suggestions=0\nconfirm_actions=0\nlanguage=ru\nglass_style=light\n",
+        );
         assert!(!parsed.searches(std::path::Path::new(r"e:\data")));
         assert!(parsed.searches(std::path::Path::new(r"D:\data")));
         assert!(!parsed.web_suggestions);
         assert!(parsed.update_check);
+        assert!(!parsed.confirm_actions);
         assert!(!Settings::parse("update_check=false\n").update_check);
+        assert!(!Settings::parse("confirm_actions=false\n").confirm_actions);
         assert_eq!(parsed.language, LanguageSetting::Fixed(Language::Ru));
         assert_eq!(parsed.glass_style, GlassStyle::Light);
         assert_eq!(

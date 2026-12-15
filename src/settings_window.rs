@@ -87,6 +87,7 @@ const EMAIL_URL: &str = "mailto:qivarnq3g@gmail.com?subject=Gonavo%20Feedback";
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Switch {
     Startup,
+    ConfirmActions,
     Drive(char),
     WebSuggestions,
     UpdateCheck,
@@ -983,6 +984,30 @@ impl Window {
             ),
             pal.text2,
         );
+        let y = self.heading(
+            painter,
+            pal,
+            text.general_actions_title,
+            text.general_actions_note,
+            (x0, x1),
+            bottom + 8.0 + note_h + 20.0,
+        );
+        let actions_bottom = self.group(painter, pal, x0, x1, y, &[ROW_H]);
+        let row = rect(x0, y, x1, actions_bottom);
+        painter.text(
+            text.general_confirm_actions,
+            &self.fonts.body,
+            rect(x0 + 10.0, row.top, x1 - 60.0, row.bottom),
+            pal.text,
+        );
+        let area = self.toggle(
+            painter,
+            pal,
+            row,
+            Switch::ConfirmActions,
+            self.settings.confirm_actions,
+        );
+        hits.push((Hit::Toggle(Switch::ConfirmActions), area));
     }
 
     fn search(
@@ -2133,6 +2158,20 @@ fn click(hwnd: HWND, x: i32, y: i32) {
                 )),
             }
         }
+        Hit::Toggle(Switch::ConfirmActions) => {
+            let Some((mut settings, owner)) =
+                with(|window| (window.settings.clone(), window.owner))
+            else {
+                return;
+            };
+            settings.confirm_actions = !settings.confirm_actions;
+            if commit(&settings, owner) {
+                with(|window| {
+                    window.settings = settings;
+                    window.animate(Switch::ConfirmActions);
+                });
+            }
+        }
         Hit::Toggle(Switch::Drive(letter)) => {
             let Some((mut settings, owner)) =
                 with(|window| (window.settings.clone(), window.owner))
@@ -2914,7 +2953,8 @@ mod tests {
                     let hotkey = find(Hit::Hotkey).unwrap();
                     let lang_hit = find(Hit::Language).unwrap();
                     let style_hit = find(Hit::Appearance).unwrap();
-                    assert!(find(Hit::Toggle(Switch::Startup)).is_some());
+                    let startup_hit = find(Hit::Toggle(Switch::Startup)).unwrap();
+                    let confirm_hit = find(Hit::Toggle(Switch::ConfirmActions)).unwrap();
                     assert!(
                         window.fonts.width(text.general_hotkey, &window.fonts.body)
                             <= hotkey.left - (x0 + 10.0) - 8.0,
@@ -2933,6 +2973,18 @@ mod tests {
                             .width(text.general_appearance, &window.fonts.body)
                             <= style_hit.left - (x0 + 10.0) - 8.0,
                         "general_appearance overflows in {lang:?}"
+                    );
+                    assert!(
+                        window.fonts.width(text.general_startup, &window.fonts.body)
+                            <= startup_hit.left - (x0 + 10.0) - 8.0,
+                        "general_startup overflows in {lang:?}"
+                    );
+                    assert!(
+                        window
+                            .fonts
+                            .width(text.general_confirm_actions, &window.fonts.body)
+                            <= confirm_hit.left - (x0 + 10.0) - 8.0,
+                        "general_confirm_actions overflows in {lang:?}"
                     );
                     if dpi == 144.0 && !hc {
                         if language == crate::i18n::LanguageSetting::Fixed(Language::Vi) {
