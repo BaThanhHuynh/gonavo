@@ -218,6 +218,50 @@ fn strip_comments(line: &str, inside: &mut bool) -> String {
     }
 }
 
+fn strip_summary(line: &str, inside: &mut bool) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        if *inside {
+            match lower.find("</summary>") {
+                Some(end) => {
+                    rest = &rest[end + "</summary>".len()..];
+                    *inside = false;
+                }
+                None => return out,
+            }
+        } else {
+            let mut search = 0;
+            let found = loop {
+                let Some(pos) = lower[search..].find("<summary") else {
+                    break None;
+                };
+                let start = search + pos;
+                let after = start + "<summary".len();
+                if let Some(rel_gt) = lower[after..].find('>') {
+                    let next = lower.as_bytes().get(after).copied();
+                    if matches!(next, Some(b'>' | b' ' | b'\t')) {
+                        break Some((start, after + rel_gt + 1));
+                    }
+                }
+                search = after;
+            };
+            match found {
+                Some((begin, tag_end)) => {
+                    out.push_str(&rest[..begin]);
+                    rest = &rest[tag_end..];
+                    *inside = true;
+                }
+                None => {
+                    out.push_str(rest);
+                    return out;
+                }
+            }
+        }
+    }
+}
+
 fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -329,6 +373,7 @@ fn parse(markdown: &str) -> Notes {
     let mut item: Option<String> = None;
     let mut paragraph: Option<String> = None;
     let mut in_comment = false;
+    let mut in_summary = false;
     let mut in_code = false;
     let finish = |slot: &mut Option<String>, into: &mut Vec<String>| {
         if let Some(text) = slot.take().filter(|text| !text.is_empty()) {
@@ -337,6 +382,7 @@ fn parse(markdown: &str) -> Notes {
     };
     for raw in markdown.lines() {
         let line = strip_comments(raw, &mut in_comment);
+        let line = strip_summary(&line, &mut in_summary);
         let line = line.trim();
         if line.starts_with("```") || line.starts_with("~~~") {
             in_code = !in_code;
@@ -457,6 +503,58 @@ Preview updates before installing.
         );
         assert!(notes.is_empty());
         assert!(for_language("", Language::Vi).is_empty());
+    }
+
+    #[test]
+    fn parses_collapsible_release_notes_without_leaking_summary_text() {
+        let body = "\
+English summary.
+
+- English detail one.
+- English detail two.
+
+<details>
+<summary>Other languages (Tiếng Việt, Deutsch)</summary>
+
+### Tiếng Việt
+
+Tóm tắt tiếng Việt.
+
+- Chi tiết một.
+- Chi tiết hai.
+
+### Deutsch
+
+Deutsche Zusammenfassung.
+
+- Detail eins.
+- Detail zwei.
+
+</details>
+";
+        let en = for_language(body, Language::En);
+        assert_eq!(en.summary, "English summary.");
+        assert_eq!(
+            en.details,
+            vec![
+                "English detail one.".to_owned(),
+                "English detail two.".to_owned()
+            ]
+        );
+        let vi = for_language(body, Language::Vi);
+        assert_eq!(vi.summary, "Tóm tắt tiếng Việt.");
+        assert_eq!(
+            vi.details,
+            vec!["Chi tiết một.".to_owned(), "Chi tiết hai.".to_owned()]
+        );
+        let de = for_language(body, Language::De);
+        assert_eq!(de.summary, "Deutsche Zusammenfassung.");
+        assert_eq!(
+            de.details,
+            vec!["Detail eins.".to_owned(), "Detail zwei.".to_owned()]
+        );
+        let fr = for_language(body, Language::Fr);
+        assert_eq!(fr, en);
     }
 
     #[test]

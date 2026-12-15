@@ -43,8 +43,33 @@ jobs:
             if ($lines[$i] -match '^##\s') { $end = $i; break }
           }
           if ($end -le $start) { throw "CHANGELOG.md section for $tag is empty" }
-          $notes = ($lines[$start..($end - 1)] -join "`n").Trim()
+          $sectionLines = $lines[$start..($end - 1)]
+          $notes = ($sectionLines -join "`n").Trim()
           if (-not $notes) { throw "CHANGELOG.md section for $tag is empty" }
+          $langSections = [System.Collections.Generic.List[hashtable]]::new()
+          $curTitle = $null
+          $curLines = [System.Collections.Generic.List[string]]::new()
+          foreach ($line in $sectionLines) {
+            if ($line -match '^###\s+(.+?)\s*$') {
+              if ($null -ne $curTitle) {
+                $langSections.Add(@{ title = $curTitle; body = (($curLines -join "`n").Trim()) })
+              }
+              $curTitle = $Matches[1].Trim()
+              $curLines = [System.Collections.Generic.List[string]]::new()
+            } elseif ($null -ne $curTitle) {
+              $curLines.Add($line)
+            }
+          }
+          if ($null -ne $curTitle) {
+            $langSections.Add(@{ title = $curTitle; body = (($curLines -join "`n").Trim()) })
+          }
+          $enSection = $langSections | Where-Object { $_.title -match '^(?i)(english|en)$' -and $_.body } | Select-Object -First 1
+          $otherSections = @($langSections | Where-Object { $_.title -notmatch '^(?i)(english|en)$' -and $_.body })
+          if ($null -ne $enSection -and $otherSections.Count -gt 0) {
+            $otherNames = ($otherSections | ForEach-Object { $_.title }) -join ', '
+            $otherBlocks = ($otherSections | ForEach-Object { "### $($_.title)`n`n$($_.body)" }) -join "`n`n"
+            $notes = "$($enSection.body)`n`n<details>`n<summary>Other languages ($otherNames)</summary>`n`n$otherBlocks`n`n</details>"
+          }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           [IO.File]::WriteAllText((Join-Path $PWD 'dist/notes.md'), "$notes`n", [Text.UTF8Encoding]::new($false))
           Get-Content -LiteralPath dist/notes.md -Encoding utf8
