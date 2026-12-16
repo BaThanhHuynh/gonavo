@@ -972,14 +972,14 @@ mod tests {
             opacity: 1.0,
             band: 22.0 * scale,
             refract: 13.0 * scale,
-            frost: 0.72,
+            frost: 1.55,
             magnify: 0.06,
             rim: 1.18,
             tint: D2D1_COLOR_F {
-                r: 0.04,
-                g: 0.05,
-                b: 0.08,
-                a: 0.26,
+                r: 0.06,
+                g: 0.07,
+                b: 0.10,
+                a: 0.50,
             },
         }
     }
@@ -987,7 +987,11 @@ mod tests {
     #[test]
     fn lens_draws_glass_inside_its_shapes_only() {
         let scale = 1.5f32;
-        let (width, height) = ((520.0 * scale) as i32, (577.0 * scale) as i32);
+        let pad = 24.0f32;
+        let (width, height) = (
+            ((520.0 + pad * 2.0) * scale) as i32,
+            ((577.0 + pad * 2.0) * scale) as i32,
+        );
         let device = warp();
         let mut lens = Lens::new(&device).unwrap();
         let canvas = surface(&device, (width, height));
@@ -998,19 +1002,19 @@ mod tests {
                 .ClearRenderTargetView(&view.unwrap(), &[0.0, 0.0, 1.0, 1.0])
         };
         let picture = backdrop(width, height);
-        lens.set_backdrop(&picture, 4.0 * scale, 14.0 * scale)
+        lens.set_backdrop(&picture, 4.0 * scale, 26.0 * scale)
             .unwrap();
         assert_eq!(lens.backdrop_size(), Some((width, height)));
-        let bar = pane(0.0, 0.0, 520.0, 85.0, 42.5, scale);
+        let bar = pane(pad, pad, 520.0, 85.0, 42.5, scale);
         let sheet = Pane {
             melt: 12.0 * scale,
-            frost: 1.12,
+            frost: 1.85,
             magnify: 0.03,
-            ..pane(0.0, 96.0, 520.0, 380.0, 30.0, scale)
+            ..pane(pad, pad + 96.0, 520.0, 380.0, 30.0, scale)
         };
         let frame = Frame {
             panes: vec![bar, sheet],
-            pointer: Some((420.0 * scale, 30.0 * scale)),
+            pointer: Some(((pad + 420.0) * scale, (pad + 30.0) * scale)),
             dark: true,
             scale,
             split: 0.08,
@@ -1044,19 +1048,40 @@ mod tests {
         let alpha = |x: f32, y: f32| {
             glass[((y * scale) as usize * width as usize + (x * scale) as usize) * 4 + 3]
         };
-        assert_eq!(alpha(260.0, 42.0), 255, "the bar is opaque glass");
-        assert_eq!(alpha(260.0, 300.0), 255, "the sheet is opaque glass");
-        assert_eq!(alpha(1.0, 1.0), 0, "nothing outside the bar's round end");
-        assert_eq!(alpha(260.0, 560.0), 0, "nothing under the sheet");
+        assert_eq!(
+            alpha(pad + 260.0, pad + 42.0),
+            255,
+            "the bar is opaque glass"
+        );
+        assert_eq!(
+            alpha(pad + 260.0, pad + 300.0),
+            255,
+            "the sheet is opaque glass"
+        );
+        let gap_shadow = alpha(pad + 260.0, pad + 89.0);
+        assert!(
+            gap_shadow > 0 && gap_shadow < 255,
+            "the bar casts a soft elevation shadow into the gap: {gap_shadow}"
+        );
+        assert_eq!(
+            alpha(1.0, 1.0),
+            0,
+            "nothing outside the bar's shadow margin"
+        );
+        assert_eq!(
+            alpha(pad + 260.0, pad + 560.0),
+            0,
+            "nothing under the sheet"
+        );
         if let Some(dir) = std::env::var_os("GONAVO_UI_SNAPSHOT_DIR") {
             let dir = std::path::PathBuf::from(dir);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(format!("lens-{width}x{height}.bgra")), &glass).unwrap();
             let white = D2D1_COLOR_F {
-                r: 0.97,
-                g: 0.98,
-                b: 1.0,
-                a: 0.30,
+                r: 0.975,
+                g: 0.982,
+                b: 0.996,
+                a: 0.64,
             };
             let light = Frame {
                 dark: false,

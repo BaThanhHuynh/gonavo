@@ -2,6 +2,80 @@
 
 Each version starts with a short summary, followed by a list of changes, written in every interface language: Vietnamese, English, Simplified Chinese, Japanese, Russian, Korean, Spanish, French and German. Gonavo shows the section that matches its interface language in Settings > Updates, and the release workflow publishes the same section on GitHub Releases.
 
+## v0.2.41
+
+### Tiếng Việt
+
+Cải thiện mạnh độ dễ đọc và độ tách nền của Kính lỏng trên cả chế độ Sáng lẫn Tối, giúp chữ luôn rõ nét trên cửa sổ trắng nhiều chữ, màn hình tối hay hình nền nhiều màu.
+
+- Tách riêng độ mờ và độ phủ giữa vùng đọc chữ và viền cong: lõi kính làm mờ mịn 26 px để hòa tan hoàn toàn chữ và chi tiết rối phía sau, trong khi dải viền cong vẫn giữ độ trong và hiệu ứng khúc xạ Kính lỏng.
+- Thêm bóng đổ nổi mềm xung quanh thanh tìm kiếm và bảng kết quả (bằng shader trực tiếp cho Kính lỏng và Direct2D cho Kính mờ chuẩn, Nhẹ máy) để khung nổi rõ khỏi các cửa sổ trắng phía sau.
+- Nâng độ tương phản cho chữ phụ, đường dẫn, phím gợi ý và bề mặt kính thích ứng theo độ sáng nền, kèm kiểm thử tự động xác nhận độ tương phản trên nền trắng, nền tối và nền nhiều màu.
+
+### English
+
+Significantly improved Liquid Glass legibility and visual separation across both Light and Dark themes so text stays crisp over dense white pages, dark editors and colorful wallpapers.
+
+- Separated interior reading-area optics from the curved outer bezel: the interior now applies a smooth 26 px frost and balanced surface tint to dissolve background text clutter completely, while the curved rim stays translucent and refractive.
+- Added a soft floating elevation drop shadow around the search bar and results sheet (rendered directly in `lens.hlsl` for Liquid Glass and via Direct2D for Standard and Lite) so light glass separates cleanly from white windows.
+- Boosted contrast for subtitles, paths, keycaps and adaptive glass tinting, backed by a composited readability regression test covering white pages, dark IDEs and colorful wallpapers.
+
+### 简体中文
+
+大幅提升浅色与深色模式下液态玻璃的文字可读性与层次分离，无论在密集白底页面、深色编辑器还是彩色壁纸上都能清晰辨认。
+
+- 分离文字阅读区与边缘曲面的光学参数：内部采用平滑的 26 px 磨砂与均衡底色，彻底柔化背后文字干扰，同时外围曲面边框保持通透折射质感。
+- 为搜索栏和结果面板增加柔和悬浮阴影（液态玻璃由 `lens.hlsl` 直接渲染，标准毛玻璃与轻量模式由 Direct2D 绘制），使浅色窗口在白色背景上轮廓分明。
+- 提高副标题、路径、快捷键提示与自适应玻璃底色的对比度，并新增覆盖白底页面、深色编辑器与彩色壁纸的合成可读性回归测试。
+
+### 日本語
+
+ライト・ダーク両モードでリキッドグラスの文字の読みやすさと背景からの分離感を大幅に改善し、文字の多い白い画面やダーク画面、カラフルな壁紙の上でもくっきり見やすくしました。
+
+- 文字領域と外周ベゼルの光学処理を分離し、中央部は滑らかな 26 px ぼかしと均一な色調で背後の文字の映り込みを抑えつつ、曲面リムは透明な屈折感を保ちます。
+- 検索バーと結果パネルに柔らかなドロップシャドウを追加し（リキッドグラスは `lens.hlsl`、標準グラスと軽量は Direct2D で描画）、白いウィンドウ上でも浮かび上がって見えるようにしました。
+- サブタイトル、パス、キー表示、適応ガラス色調のコントラストを引き上げ、白画面・ダーク IDE・壁紙上での合成可読性テストを追加しました。
+
+### Русский
+
+Существенно улучшены читаемость текста и визуальное отделение «Жидкого стекла» в светлой и тёмной темах поверх белых документов, тёмных редакторов и ярких обоев.
+
+- Оптика центральной зоны отделена от изогнутой кромки: внутри применяется плавное размытие 26 px и сбалансированный тон, полностью убирающий мельтешение текста на фоне, а по краю сохраняется прозрачное преломление.
+- Добавлена мягкая тень вокруг строки поиска и панели результатов (в `lens.hlsl` для «Жидкого стекла» и через Direct2D для «Обычного стекла» и «Лёгкого»), чтобы светлое окно чётко отделялось от белых окон.
+- Повышен контраст подписей, путей, подсказок клавиш и адаптивного тонирования, а также добавлен регрессионный тест читаемости композиции на белом, тёмном и цветном фоне.
+
+### 한국어
+
+라이트와 다크 테마 모두에서 리퀴드 글래스의 텍스트 가독성과 배경 분리감을 크게 높여, 글자가 많은 흰 창이나 다크 에디터, 화려한 배경화면 위에서도 또렷하게 보이도록 개선했습니다.
+
+- 텍스트가 놓이는 내부와 곡면 테두리의 광학 처리를 분리해 내부는 부드러운 26 px 블러와 균형 잡힌 틴트로 뒤쪽 글자 비침을 없애고, 가장자리 베젤은 투명한 굴절감을 유지합니다.
+- 검색창과 결과 패널 주변에 부드러운 입체 그림자를 추가해(리퀴드 글래스는 `lens.hlsl`, 기본 글래스·가볍게는 Direct2D 렌더링) 흰 배경 창 위에서도 경계가 분명하게 드러납니다.
+- 보조 텍스트, 경로, 단축키 표시와 적응형 유리 틴트 대비를 강화하고 흰 창·다크 IDE·배경화면 합성 가독성 회귀 테스트를 추가했습니다.
+
+### Español
+
+Se mejoraron notablemente la legibilidad y la separación visual de Cristal líquido en los temas Claro y Oscuro, manteniendo el texto nítido sobre páginas blancas densas, editores oscuros y fondos coloridos.
+
+- Se separó la óptica del interior respecto al borde curvo: la zona de lectura aplica un desenfoque suave de 26 px y un tinte equilibrado para eliminar el ruido del texto trasero, mientras el bisel conserva la refracción translúcida.
+- Se añadió una sombra flotante suave alrededor de la barra de búsqueda y el panel de resultados (directamente en `lens.hlsl` para Cristal líquido y en Direct2D para Estándar y Ligero) para despegar el cristal claro de ventanas blancas.
+- Se aumentó el contraste de subtítulos, rutas, teclas y tinte adaptativo, con pruebas automáticas de legibilidad compuesta sobre páginas blancas, editores oscuros y fondos coloridos.
+
+### Français
+
+Amélioration majeure de la lisibilité et de la séparation visuelle de Verre liquide en thèmes Clair et Sombre, afin que le texte reste net sur les pages blanches denses, les éditeurs sombres et les fonds colorés.
+
+- Séparation optique entre la zone de lecture et le biseau courbé : l’intérieur applique un flou doux de 26 px et une teinte équilibrée qui effacent le bruit du texte arrière, tandis que le bord conserve sa réfraction limpide.
+- Ajout d’une ombre portée flottante douce autour de la barre de recherche et du panneau de résultats (dans `lens.hlsl` pour Verre liquide et via Direct2D pour Standard et Léger) pour détacher nettement le verre clair des fenêtres blanches.
+- Renforcement du contraste des sous-titres, chemins, touches et teintes adaptatives, accompagné d’un test de régression composite sur fond blanc, éditeur sombre et fond d’écran coloré.
+
+### Deutsch
+
+Lesbarkeit und visuelle Abgrenzung von Flüssigglas wurden im hellen und dunklen Design deutlich verbessert, sodass Text über dichten weißen Seiten, dunklen Editoren und farbigen Hintergründen klar bleibt.
+
+- Die Optik des inneren Lesebereichs wurde vom gewölbten Rand getrennt: Innen sorgt eine weiche 26-px-Unschärfe mit ausgewogener Tönung dafür, dass Hintergrundtext nicht mehr durchscheint, während die Kante lichtdurchlässig und brechend bleibt.
+- Suchleiste und Ergebnispanel erhielten einen weichen Schwebeschatten (direkt in `lens.hlsl` für Flüssigglas sowie über Direct2D für Standard-Glas und Leicht), damit helles Glas sich sauber von weißen Fenstern abhebt.
+- Der Kontrast für Untertitel, Pfade, Tastenkappen und adaptive Glastönung wurde erhöht und durch einen zusammengesetzten Lesbarkeitstest auf hellem, dunklem und farbigem Hintergrund abgesichert.
+
 ## v0.2.40
 
 ### Tiếng Việt

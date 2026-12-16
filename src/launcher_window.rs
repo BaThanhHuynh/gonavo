@@ -137,6 +137,9 @@ const GAP: f32 = 11.0;
 const PANEL_TOP: f32 = BAR + GAP;
 const LIST_MAX: f32 = 470.0;
 const HEIGHT: f32 = BAR + 1.0 + GAP + LIST_MAX;
+const SHADOW_PAD: f32 = 24.0;
+const WINDOW_WIDTH: f32 = WIDTH + SHADOW_PAD * 2.0;
+const WINDOW_HEIGHT: f32 = HEIGHT + SHADOW_PAD * 2.0;
 const LIST_PAD_TOP: f32 = 7.5;
 const LIST_PAD_BOTTOM: f32 = 6.0;
 const ROW: f32 = 63.5;
@@ -715,8 +718,8 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
             WS_POPUP | WS_CLIPCHILDREN,
             0,
             0,
-            WIDTH as i32,
-            HEIGHT as i32,
+            WINDOW_WIDTH as i32,
+            WINDOW_HEIGHT as i32,
             null_mut(),
             null_mut(),
             instance,
@@ -1308,7 +1311,10 @@ impl Ui {
     }
 
     fn dip(&self, (x, y): (i32, i32)) -> (f32, f32) {
-        (x as f32 / self.scale(), y as f32 / self.scale())
+        (
+            x as f32 / self.scale() - SHADOW_PAD,
+            y as f32 / self.scale() - SHADOW_PAD,
+        )
     }
 
     fn place(&self) {
@@ -1325,14 +1331,14 @@ impl Ui {
         let (mut dpi_x, mut dpi_y) = (96, 96);
         unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
         self.dpi.set(dpi_x.max(96));
-        let (width, height) = (self.px(WIDTH), self.px(HEIGHT));
+        let pad = self.px(SHADOW_PAD);
+        let (width, height) = (self.px(WINDOW_WIDTH), self.px(WINDOW_HEIGHT));
         let (screen, work) = (info.rcMonitor, info.rcWork);
         let x = screen.left + (screen.right - screen.left - width) / 2;
-        let mut y = screen.top + ((screen.bottom - screen.top) as f32 * 0.30) as i32;
-        let margin = self.px(12.0);
-        if y + height > work.bottom - margin {
-            y = (work.top + margin).max(work.bottom - margin - height);
-        }
+        let min_y = work.top + self.px(12.0) - pad;
+        let max_y = (work.bottom - self.px(12.0) - self.px(HEIGHT) - pad).max(min_y);
+        let y = (screen.top + ((screen.bottom - screen.top) as f32 * 0.30) as i32 - pad)
+            .clamp(min_y, max_y);
         unsafe {
             SetWindowPos(
                 self.hwnd.get(),
@@ -1514,17 +1520,7 @@ impl Ui {
     }
 
     fn glass_tint(&self, theme: Theme) -> D2D1_COLOR_F {
-        let mut tint = theme.panel;
-        if theme.glass {
-            let lum = self.luminance.get();
-            tint.a = match (theme.dark, theme.liquid) {
-                (false, true) => 0.32 + ((0.65 - lum) / 0.55).clamp(0.0, 1.0) * 0.40,
-                (false, false) => 0.44 + ((0.65 - lum) / 0.55).clamp(0.0, 1.0) * 0.22,
-                (true, true) => 0.22 + ((lum - 0.28) / 0.62).clamp(0.0, 1.0) * 0.48,
-                (true, false) => 0.38 + ((lum - 0.35) / 0.45).clamp(0.0, 1.0) * 0.32,
-            };
-        }
-        tint
+        adaptive_tint(theme, self.luminance.get())
     }
 
     fn capture_backdrop(&self) -> bool {
@@ -1568,9 +1564,10 @@ impl Ui {
         let scale = self.scale();
         let optics = theme.optics;
         let mix = |a: f32, b: f32| (a + b) * 0.5;
+        let pad = SHADOW_PAD * scale;
         let bar = Pane {
-            left: 0.0,
-            top: 0.0,
+            left: pad,
+            top: pad,
             width: WIDTH * scale,
             height: BAR * scale,
             radius: BAR / 2.0 * scale,
@@ -1591,7 +1588,7 @@ impl Ui {
         let mut panes = vec![bar];
         if self.panel_visible() && alpha > 0.0 {
             panes.push(Pane {
-                top: PANEL_TOP * scale,
+                top: pad + PANEL_TOP * scale,
                 height: (bottom - PANEL_TOP).max(0.0) * scale,
                 radius: PANEL_RADIUS.min((bottom - PANEL_TOP).max(0.0) / 2.0) * scale,
                 melt: self.melt.get().x.max(0.0) * scale,
@@ -1608,7 +1605,7 @@ impl Ui {
         }
         lens::Frame {
             panes,
-            pointer: pointer.map(|(x, y)| (x * scale, y * scale)),
+            pointer: pointer.map(|(x, y)| ((x + SHADOW_PAD) * scale, (y + SHADOW_PAD) * scale)),
             dark: theme.dark,
             scale,
             split: optics.split,
@@ -1624,8 +1621,9 @@ impl Ui {
         }
         let mut window = RECT::default();
         unsafe { GetWindowRect(self.hwnd.get(), &mut window) };
-        let top = window.top + self.px(PANEL_TOP);
-        let (width, height) = (window.right - window.left, window.bottom - top);
+        let left = window.left + self.px(SHADOW_PAD);
+        let top = window.top + self.px(SHADOW_PAD + PANEL_TOP);
+        let (width, height) = (self.px(WIDTH), self.px(HEIGHT - PANEL_TOP));
         if width <= 0 || height <= 0 {
             return;
         }
@@ -1653,17 +1651,7 @@ impl Ui {
                 let previous = SelectObject(memory, bitmap);
                 SetStretchBltMode(memory, COLORONCOLOR);
                 StretchBlt(
-                    memory,
-                    0,
-                    0,
-                    SAMPLE_W,
-                    SAMPLE_H,
-                    screen,
-                    window.left,
-                    top,
-                    width,
-                    height,
-                    SRCCOPY,
+                    memory, 0, 0, SAMPLE_W, SAMPLE_H, screen, left, top, width, height, SRCCOPY,
                 );
                 let pixels = std::slice::from_raw_parts(
                     bits as *const u8,
@@ -3040,8 +3028,8 @@ impl Ui {
                 fade,
                 zoom,
                 Vector2 {
-                    X: WIDTH * scale / 2.0,
-                    Y: BAR * scale / 2.0,
+                    X: (SHADOW_PAD + WIDTH / 2.0) * scale,
+                    Y: (SHADOW_PAD + BAR / 2.0) * scale,
                 },
             );
         }
@@ -3487,12 +3475,13 @@ impl Ui {
 
     fn menu_anchor(&self, index: usize) -> (i32, i32) {
         let mut anchor = POINT {
-            x: self.px(WIDTH / 2.0),
-            y: self.px(self.list_top() + ROW),
+            x: self.px(SHADOW_PAD + WIDTH / 2.0),
+            y: self.px(SHADOW_PAD + self.list_top() + ROW),
         };
         if let Some((_, area)) = self.slot(index) {
-            anchor.x = self.px((area.left + 120.0).min(area.right - 20.0));
-            anchor.y = self.px(self.list_top() + area.bottom - self.scroll_now.get() - 8.0);
+            anchor.x = self.px(SHADOW_PAD + (area.left + 120.0).min(area.right - 20.0));
+            anchor.y =
+                self.px(SHADOW_PAD + self.list_top() + area.bottom - self.scroll_now.get() - 8.0);
         }
         unsafe { ClientToScreen(self.hwnd.get(), &mut anchor) };
         (anchor.x, anchor.y)
@@ -3714,7 +3703,7 @@ impl Ui {
             self.arrange(self.unavailable.get());
             return;
         }
-        if y <= BAR {
+        if (0.0..=WIDTH).contains(&x) && (0.0..=BAR).contains(&y) {
             let edit = self.edit.get();
             unsafe {
                 SetFocus(edit);
@@ -3724,7 +3713,11 @@ impl Ui {
             self.caret_on.set(true);
             self.sync_field();
             self.render();
-        } else if !self.panel_visible() || y > self.panel_bottom() || y < PANEL_TOP {
+        } else if !(0.0..=WIDTH).contains(&x)
+            || !self.panel_visible()
+            || y > self.panel_bottom()
+            || y < PANEL_TOP
+        {
             self.hide();
         }
     }
@@ -3824,16 +3817,17 @@ impl Ui {
             if theme.glass && !refracting {
                 let _ = scene.set_frost(theme.blur, theme.vibrance);
             }
+            let pad = SHADOW_PAD * scale;
             let bar = Shape {
-                left: 0.0,
-                top: 0.0,
+                left: pad,
+                top: pad,
                 width: WIDTH * scale,
                 height: BAR * scale,
                 radius: BAR * scale / 2.0,
             };
             let sheet = Shape {
-                left: 0.0,
-                top: PANEL_TOP * scale,
+                left: pad,
+                top: pad + PANEL_TOP * scale,
                 width: WIDTH * scale,
                 height: (bottom - PANEL_TOP).max(0.0) * scale,
                 radius: sheet_radius * scale,
@@ -3848,8 +3842,8 @@ impl Ui {
                 fade,
                 zoom,
                 Vector2 {
-                    X: WIDTH * scale / 2.0,
-                    Y: BAR * scale / 2.0,
+                    X: pad + WIDTH * scale / 2.0,
+                    Y: pad + BAR * scale / 2.0,
                 },
             );
         }
@@ -3887,9 +3881,17 @@ impl Ui {
         };
         let glass = refracting.then(|| self.glass_frame(theme, tint, bottom, alpha, pointer));
         let result = scene.draw(scale, glass.as_ref(), |context| {
-            unsafe { context.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) };
+            let mut base = Matrix3x2::identity();
+            unsafe {
+                context.GetTransform(&mut base);
+                context.SetTransform(&(Matrix3x2::translation(SHADOW_PAD, SHADOW_PAD) * base));
+                context.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            }
             let painter = Painter::new(context, theme)?;
             let bar = rect(0.0, 0.0, WIDTH, BAR);
+            if !refracting && !theme.high_contrast {
+                painter.shadow(bar, BAR / 2.0);
+            }
             if !theme.glass {
                 painter.round(bar, BAR / 2.0, theme.bar_top)?;
             }
@@ -3924,6 +3926,9 @@ impl Ui {
                     painter.push_opacity(alpha, None);
                 }
                 let sheet = rect(0.0, PANEL_TOP, WIDTH, (bottom - PANEL_TOP).max(0.0));
+                if !refracting && !theme.high_contrast {
+                    painter.shadow(sheet, sheet_radius);
+                }
                 if !theme.glass {
                     painter.round(sheet, sheet_radius, theme.panel)?;
                 }
@@ -4678,6 +4683,44 @@ impl<'a> Painter<'a> {
         }
     }
 
+    fn shadow(&self, area: D2D_RECT_F, radius: f32) {
+        let (width, height) = (area.right - area.left, area.bottom - area.top);
+        if width < 4.0 || height < 4.0 {
+            return;
+        }
+        let layers: [(f32, f32, f32); 4] = if self.theme.dark {
+            [
+                (1.5, 2.0, 0.16),
+                (4.0, 3.5, 0.10),
+                (7.5, 5.0, 0.055),
+                (12.0, 6.5, 0.025),
+            ]
+        } else {
+            [
+                (1.5, 1.5, 0.10),
+                (4.0, 3.0, 0.065),
+                (7.5, 4.5, 0.035),
+                (12.0, 6.0, 0.016),
+            ]
+        };
+        for (spread, dy, alpha) in layers {
+            let expanded = D2D_RECT_F {
+                left: area.left - spread,
+                top: area.top - spread + dy,
+                right: area.right + spread,
+                bottom: area.bottom + spread + dy,
+            };
+            unsafe {
+                self.context.DrawRoundedRectangle(
+                    &rounded(expanded, radius + spread * 0.65),
+                    self.color(color(0.0, 0.0, 0.0, alpha)),
+                    3.0,
+                    None,
+                )
+            };
+        }
+    }
+
     fn rim(
         &self,
         area: D2D_RECT_F,
@@ -5117,6 +5160,19 @@ fn system_color(index: SYS_COLOR_INDEX) -> D2D1_COLOR_F {
     )
 }
 
+fn adaptive_tint(theme: Theme, luminance: f32) -> D2D1_COLOR_F {
+    let mut tint = theme.panel;
+    if theme.glass {
+        tint.a = match (theme.dark, theme.liquid) {
+            (false, true) => 0.72 + ((0.70 - luminance) / 0.60).clamp(0.0, 1.0) * 0.26,
+            (false, false) => 0.60 + ((0.70 - luminance) / 0.60).clamp(0.0, 1.0) * 0.22,
+            (true, true) => 0.48 + ((luminance - 0.25) / 0.65).clamp(0.0, 1.0) * 0.36,
+            (true, false) => 0.52 + ((luminance - 0.30) / 0.55).clamp(0.0, 1.0) * 0.30,
+        };
+    }
+    tint
+}
+
 fn uses_lens(theme: Theme) -> bool {
     theme.glass && theme.liquid
 }
@@ -5168,21 +5224,21 @@ fn theme(style: GlassStyle, dark: bool) -> Theme {
             dark: true,
             liquid: false,
             high_contrast: false,
-            blur: 16.0,
-            vibrance: 1.65,
-            rim_strength: 0.80,
-            bar_top: color(0.0, 0.0, 0.0, 0.88),
-            bar_bottom: color(0.10, 0.08, 0.07, 0.62),
-            panel: color(0.09, 0.07, 0.06, 0.42),
-            text: white(0.95),
-            field_text: white(0.96),
-            muted: white(0.58),
-            placeholder: white(0.50),
-            selection: white(0.12),
+            blur: 24.0,
+            vibrance: 1.55,
+            rim_strength: 0.85,
+            bar_top: color(0.0, 0.0, 0.0, 0.78),
+            bar_bottom: color(0.08, 0.07, 0.07, 0.56),
+            panel: color(0.08, 0.07, 0.08, 0.54),
+            text: white(0.96),
+            field_text: white(0.98),
+            muted: white(0.70),
+            placeholder: white(0.56),
+            selection: white(0.14),
             selected_text: white(1.0),
             accent: color(0.04, 0.45, 0.96, 1.0),
-            chip: white(0.07),
-            tile: white(0.08),
+            chip: white(0.08),
+            tile: white(0.09),
             optics: Optics::default(),
         },
         (GlassStyle::Standard, false) => Theme {
@@ -5190,21 +5246,21 @@ fn theme(style: GlassStyle, dark: bool) -> Theme {
             dark: false,
             liquid: false,
             high_contrast: false,
-            blur: 16.0,
-            vibrance: 1.55,
+            blur: 24.0,
+            vibrance: 1.50,
             rim_strength: 0.95,
-            bar_top: color(1.0, 1.0, 1.0, 0.28),
-            bar_bottom: color(0.95, 0.96, 0.98, 0.12),
-            panel: color(0.97, 0.98, 1.0, 0.50),
-            text: color(0.06, 0.07, 0.10, 0.96),
-            field_text: color(0.04, 0.05, 0.08, 0.98),
-            muted: color(0.20, 0.22, 0.27, 0.76),
-            placeholder: color(0.24, 0.27, 0.33, 0.60),
-            selection: color(0.04, 0.45, 0.96, 0.15),
+            bar_top: color(1.0, 1.0, 1.0, 0.20),
+            bar_bottom: color(0.96, 0.97, 0.99, 0.08),
+            panel: color(0.975, 0.982, 0.996, 0.66),
+            text: color(0.05, 0.06, 0.09, 0.96),
+            field_text: color(0.03, 0.04, 0.07, 0.98),
+            muted: color(0.14, 0.17, 0.23, 0.86),
+            placeholder: color(0.20, 0.24, 0.30, 0.68),
+            selection: color(0.04, 0.45, 0.96, 0.16),
             selected_text: white(1.0),
             accent: color(0.04, 0.45, 0.96, 1.0),
-            chip: color(0.0, 0.0, 0.0, 0.06),
-            tile: color(0.0, 0.0, 0.0, 0.07),
+            chip: color(0.0, 0.0, 0.0, 0.075),
+            tile: color(0.0, 0.0, 0.0, 0.08),
             optics: Optics::default(),
         },
         (GlassStyle::Liquid, true) => Theme {
@@ -5212,16 +5268,16 @@ fn theme(style: GlassStyle, dark: bool) -> Theme {
             dark: true,
             liquid: true,
             high_contrast: false,
-            blur: 14.0,
-            vibrance: 1.55,
+            blur: 26.0,
+            vibrance: 1.50,
             rim_strength: 1.18,
-            bar_top: color(0.03, 0.04, 0.07, 0.48),
-            bar_bottom: color(0.06, 0.07, 0.11, 0.28),
-            panel: color(0.04, 0.05, 0.08, 0.28),
+            bar_top: color(0.05, 0.06, 0.09, 0.60),
+            bar_bottom: color(0.07, 0.08, 0.12, 0.44),
+            panel: color(0.06, 0.07, 0.10, 0.50),
             text: white(0.97),
-            field_text: white(0.98),
-            muted: white(0.68),
-            placeholder: white(0.56),
+            field_text: white(0.99),
+            muted: white(0.74),
+            placeholder: white(0.58),
             selection: white(0.16),
             selected_text: white(1.0),
             accent: color(0.08, 0.52, 1.0, 1.0),
@@ -5230,12 +5286,12 @@ fn theme(style: GlassStyle, dark: bool) -> Theme {
             optics: Optics {
                 refract: 13.0,
                 band: 22.0,
-                bar_frost: 0.72,
-                panel_frost: 1.12,
+                bar_frost: 1.55,
+                panel_frost: 1.85,
                 magnify: 0.06,
                 split: 0.08,
                 sheen: 1.0,
-                tint: 0.80,
+                tint: 0.85,
             },
         },
         (GlassStyle::Liquid, false) | (GlassStyle::Light, _) => Theme {
@@ -5243,30 +5299,30 @@ fn theme(style: GlassStyle, dark: bool) -> Theme {
             dark: false,
             liquid: true,
             high_contrast: false,
-            blur: 14.0,
-            vibrance: 1.50,
+            blur: 26.0,
+            vibrance: 1.45,
             rim_strength: 1.15,
-            bar_top: color(0.99, 0.995, 1.0, 0.36),
-            bar_bottom: color(0.95, 0.96, 0.98, 0.24),
-            panel: color(0.97, 0.98, 1.0, 0.34),
-            text: color(0.06, 0.07, 0.10, 0.96),
-            field_text: color(0.04, 0.05, 0.08, 0.98),
-            muted: color(0.18, 0.21, 0.26, 0.78),
-            placeholder: color(0.22, 0.25, 0.31, 0.62),
-            selection: color(0.04, 0.45, 0.96, 0.15),
+            bar_top: color(0.985, 0.99, 1.0, 0.72),
+            bar_bottom: color(0.955, 0.965, 0.985, 0.60),
+            panel: color(0.975, 0.982, 0.996, 0.72),
+            text: color(0.05, 0.06, 0.09, 0.96),
+            field_text: color(0.03, 0.04, 0.07, 0.98),
+            muted: color(0.14, 0.17, 0.23, 0.86),
+            placeholder: color(0.20, 0.24, 0.30, 0.68),
+            selection: color(0.04, 0.45, 0.96, 0.16),
             selected_text: white(1.0),
             accent: color(0.04, 0.45, 0.96, 1.0),
-            chip: color(0.0, 0.0, 0.0, 0.07),
-            tile: color(0.0, 0.0, 0.0, 0.07),
+            chip: color(0.0, 0.0, 0.0, 0.075),
+            tile: color(0.0, 0.0, 0.0, 0.08),
             optics: Optics {
                 refract: 13.0,
                 band: 22.0,
-                bar_frost: 0.72,
-                panel_frost: 1.10,
+                bar_frost: 1.55,
+                panel_frost: 1.85,
                 magnify: 0.06,
                 split: 0.08,
                 sheen: 1.0,
-                tint: 0.75,
+                tint: 0.82,
             },
         },
         (GlassStyle::Lite, true) => Theme {
@@ -6277,6 +6333,537 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn liquid_glass_composites_cleanly_over_real_backdrops() {
+        use windows::Win32::Foundation::HMODULE;
+        use windows::Win32::Graphics::Direct2D::{
+            D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_CPU_READ,
+            D2D1_BITMAP_OPTIONS_TARGET, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+            D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_MAP_OPTIONS_READ, D2D1CreateFactory,
+            ID2D1Factory1,
+        };
+        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+            D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device,
+            ID3D11Texture2D,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+        use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+        use windows::core::Interface;
+
+        let snapshot_dir = std::env::var("GONAVO_UI_SNAPSHOT_DIR")
+            .ok()
+            .map(std::path::PathBuf::from);
+        if let Some(dir) = &snapshot_dir {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+
+        let mut d3d: Option<ID3D11Device> = None;
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_WARP,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut d3d),
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let d3d = d3d.unwrap();
+        let dxgi: IDXGIDevice = d3d.cast().unwrap();
+        let factory: ID2D1Factory1 =
+            unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }.unwrap();
+        let d2d = unsafe { factory.CreateDevice(&dxgi) }.unwrap();
+        let dc = unsafe { d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE) }.unwrap();
+
+        let scale = 1.5f32;
+        let dpi = 96.0 * scale;
+        let px_w = (super::WINDOW_WIDTH * scale).round() as u32;
+        let px_h = (super::WINDOW_HEIGHT * scale).round() as u32;
+        let pixel_format = super::D2D1_PIXEL_FORMAT {
+            format: super::DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: super::D2D1_ALPHA_MODE_PREMULTIPLIED,
+        };
+        let target_props = super::D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: pixel_format,
+            dpiX: dpi,
+            dpiY: dpi,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            ..Default::default()
+        };
+        let stage_props = super::D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: pixel_format,
+            dpiX: dpi,
+            dpiY: dpi,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            ..Default::default()
+        };
+        let size = super::D2D_SIZE_U {
+            width: px_w,
+            height: px_h,
+        };
+        let target = unsafe { dc.CreateBitmap(size, None, 0, &target_props) }.unwrap();
+        let stage = unsafe { dc.CreateBitmap(size, None, 0, &stage_props) }.unwrap();
+        unsafe {
+            dc.SetTarget(&target);
+            dc.SetDpi(dpi, dpi);
+        }
+
+        let mut lens = super::lens::Lens::new(&d3d).unwrap();
+        let glass_desc = D3D11_TEXTURE2D_DESC {
+            Width: px_w,
+            Height: px_h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: super::DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut glass_tex: Option<ID3D11Texture2D> = None;
+        unsafe { d3d.CreateTexture2D(&glass_desc, None, Some(&mut glass_tex)) }.unwrap();
+        let glass_tex = glass_tex.unwrap();
+        let mut glass_stage_desc = glass_desc;
+        glass_stage_desc.Usage = D3D11_USAGE_STAGING;
+        glass_stage_desc.BindFlags = 0;
+        glass_stage_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+        let mut glass_stage: Option<ID3D11Texture2D> = None;
+        unsafe { d3d.CreateTexture2D(&glass_stage_desc, None, Some(&mut glass_stage)) }.unwrap();
+        let glass_stage = glass_stage.unwrap();
+        let ctx = unsafe { d3d.GetImmediateContext() }.unwrap();
+
+        let fonts = super::Fonts::new(super::Language::Vi).unwrap();
+        let text = super::strings(super::Language::Vi);
+        let items = [
+            super::Candidate {
+                name: "Báo cáo tổng kết quý 4 năm 2026.docx".to_owned(),
+                detail: r"D:\Projects\Documents\Báo cáo nội bộ\Quý 4\Bản nộp cuối".to_owned(),
+                kind: super::Kind::File,
+                target: std::ffi::OsString::from(
+                    r"D:\Projects\Documents\Báo cáo tổng kết quý 4 năm 2026.docx",
+                ),
+                shell_item: None,
+                keywords: "",
+            },
+            super::Candidate {
+                name: "Cổng thông tin sinh viên UTH".to_owned(),
+                detail: "portal.ut.edu.vn/dashboard".to_owned(),
+                kind: super::Kind::Bookmark,
+                target: std::ffi::OsString::from("https://portal.ut.edu.vn/dashboard"),
+                shell_item: None,
+                keywords: "",
+            },
+            super::web::site_candidate("yt sơn tùng", super::Language::Vi).unwrap(),
+            super::calc::candidate("200 * 15%", super::Language::Vi).unwrap(),
+            super::Candidate {
+                name: "Visual Studio Code".to_owned(),
+                detail: String::new(),
+                kind: super::Kind::Application,
+                target: std::ffi::OsString::from("Code.exe"),
+                shell_item: None,
+                keywords: "",
+            },
+        ];
+
+        let read_surface = |bitmap: &super::ID2D1Bitmap1| -> Vec<u8> {
+            unsafe { stage.CopyFromBitmap(None, bitmap, None) }.unwrap();
+            let mapped = unsafe { stage.Map(D2D1_MAP_OPTIONS_READ) }.unwrap();
+            let mut out = Vec::with_capacity((px_w * px_h * 4) as usize);
+            for row in 0..px_h {
+                let ptr = unsafe { mapped.bits.add((row * mapped.pitch) as usize) };
+                let slice = unsafe { std::slice::from_raw_parts(ptr, (px_w * 4) as usize) };
+                out.extend_from_slice(slice);
+            }
+            unsafe { stage.Unmap() }.unwrap();
+            out
+        };
+
+        let make_backdrop = |kind: &str| -> super::lens::Backdrop {
+            let white_page = kind == "white_page";
+            let dark_ide = kind == "dark_ide";
+            let bg_theme = super::theme(super::GlassStyle::Lite, !white_page);
+            unsafe {
+                dc.BeginDraw();
+                dc.SetTransform(&super::Matrix3x2::identity());
+                if white_page {
+                    dc.Clear(Some(&super::color(0.985, 0.99, 0.996, 1.0)));
+                } else if dark_ide {
+                    dc.Clear(Some(&super::color(0.10, 0.11, 0.14, 1.0)));
+                } else {
+                    dc.Clear(Some(&super::color(0.16, 0.36, 0.70, 1.0)));
+                }
+                dc.SetTextAntialiasMode(super::D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            }
+            let painter = super::Painter::new(&dc, bg_theme).unwrap();
+            if white_page {
+                painter
+                    .fill(
+                        super::rect(0.0, 0.0, 145.0, super::WINDOW_HEIGHT),
+                        super::color(0.92, 0.94, 0.97, 1.0),
+                    )
+                    .unwrap();
+                painter
+                    .fill(
+                        super::rect(14.0, 74.0, 118.0, 30.0),
+                        super::color(0.05, 0.45, 0.96, 1.0),
+                    )
+                    .unwrap();
+                for row in 0..17 {
+                    let y = 26.0 + row as f32 * 34.0;
+                    let line = format!(
+                        "Tài liệu mẫu số {} - Báo cáo phân tích tài chính và kế hoạch 2026",
+                        row + 1
+                    );
+                    let layout = fonts
+                        .layout(&super::utf16(&line), &fonts.title, 410.0, 24.0)
+                        .unwrap();
+                    painter
+                        .text(&layout, 162.0, y, super::color(0.10, 0.12, 0.16, 1.0))
+                        .unwrap();
+                    painter
+                        .fill(
+                            super::rect(158.0, y + 28.0, 390.0, 1.0),
+                            super::color(0.86, 0.88, 0.92, 1.0),
+                        )
+                        .unwrap();
+                }
+            } else if dark_ide {
+                painter
+                    .fill(
+                        super::rect(0.0, 0.0, 140.0, super::WINDOW_HEIGHT),
+                        super::color(0.07, 0.08, 0.10, 1.0),
+                    )
+                    .unwrap();
+                painter
+                    .fill(
+                        super::rect(14.0, 74.0, 112.0, 28.0),
+                        super::color(0.16, 0.42, 0.86, 1.0),
+                    )
+                    .unwrap();
+                for row in 0..18 {
+                    let y = 24.0 + row as f32 * 32.0;
+                    let code = format!(
+                        "pub fn render_frame_{row}(scene: &Scene, alpha: f32) -> Result<bool>"
+                    );
+                    let layout = fonts
+                        .layout(&super::utf16(&code), &fonts.title, 415.0, 22.0)
+                        .unwrap();
+                    let ink = match row % 3 {
+                        0 => super::color(0.56, 0.80, 1.0, 1.0),
+                        1 => super::color(0.95, 0.72, 0.45, 1.0),
+                        _ => super::color(0.70, 0.90, 0.62, 1.0),
+                    };
+                    painter.text(&layout, 158.0, y, ink).unwrap();
+                }
+            } else {
+                let sky = painter
+                    .gradient(
+                        (0.0, 0.0),
+                        (super::WINDOW_WIDTH, super::WINDOW_HEIGHT),
+                        &[
+                            (0.0, super::color(0.10, 0.34, 0.78, 1.0)),
+                            (0.45, super::color(0.92, 0.48, 0.34, 1.0)),
+                            (0.75, super::color(0.32, 0.18, 0.52, 1.0)),
+                            (1.0, super::color(0.08, 0.14, 0.28, 1.0)),
+                        ],
+                    )
+                    .unwrap();
+                painter.round_with(
+                    super::rect(0.0, 0.0, super::WINDOW_WIDTH, super::WINDOW_HEIGHT),
+                    0.0,
+                    &sky,
+                );
+                painter
+                    .round(
+                        super::rect(60.0, 80.0, 220.0, 220.0),
+                        110.0,
+                        super::color(1.0, 0.88, 0.42, 0.92),
+                    )
+                    .unwrap();
+                painter
+                    .round(
+                        super::rect(280.0, 240.0, 240.0, 240.0),
+                        120.0,
+                        super::color(0.14, 0.84, 0.72, 0.88),
+                    )
+                    .unwrap();
+            }
+            unsafe { dc.EndDraw(None, None) }.unwrap();
+            let pixels = read_surface(&target);
+            let mut sum = 0.0f32;
+            let mut count = 0u32;
+            for chunk in pixels.chunks_exact(4).step_by(29) {
+                sum += (0.0722 * chunk[0] as f32
+                    + 0.7152 * chunk[1] as f32
+                    + 0.2126 * chunk[2] as f32)
+                    / 255.0;
+                count += 1;
+            }
+            super::lens::Backdrop {
+                width: px_w as i32,
+                height: px_h as i32,
+                pixels,
+                luminance: sum / count.max(1) as f32,
+            }
+        };
+
+        let over = |dst: &mut [u8], src: &[u8]| {
+            for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                let sa = s[3] as f32 / 255.0;
+                let inv = 1.0 - sa;
+                for c in 0..3 {
+                    d[c] = (s[c] as f32 + d[c] as f32 * inv).clamp(0.0, 255.0) as u8;
+                }
+                d[3] = 255;
+            }
+        };
+
+        let pad = super::SHADOW_PAD;
+        let panel_bottom = super::HEIGHT - 2.0;
+
+        for kind in ["white_page", "dark_ide", "wallpaper"] {
+            let bg = make_backdrop(kind);
+            for (mode_name, dark) in [("light", false), ("dark", true)] {
+                let theme = super::theme(super::GlassStyle::Liquid, dark);
+                let tint = super::adaptive_tint(theme, bg.luminance);
+                let optics = theme.optics;
+                let mix = |a: f32, b: f32| (a + b) * 0.5;
+                lens.set_backdrop(&bg, super::LIGHT_FROST * scale, theme.blur * scale)
+                    .unwrap();
+                let bar_pane = super::Pane {
+                    left: pad * scale,
+                    top: pad * scale,
+                    width: super::WIDTH * scale,
+                    height: super::BAR * scale,
+                    radius: super::BAR / 2.0 * scale,
+                    melt: 0.0,
+                    opacity: 1.0,
+                    band: optics.band * scale,
+                    refract: optics.refract * scale,
+                    frost: optics.bar_frost,
+                    magnify: optics.magnify,
+                    rim: theme.rim_strength,
+                    tint: super::D2D1_COLOR_F {
+                        r: mix(theme.bar_top.r, theme.bar_bottom.r),
+                        g: mix(theme.bar_top.g, theme.bar_bottom.g),
+                        b: mix(theme.bar_top.b, theme.bar_bottom.b),
+                        a: tint.a * optics.tint,
+                    },
+                };
+                let sheet_pane = super::Pane {
+                    top: (pad + super::PANEL_TOP) * scale,
+                    height: (panel_bottom - super::PANEL_TOP) * scale,
+                    radius: super::PANEL_RADIUS * scale,
+                    melt: super::MELT * scale,
+                    opacity: 1.0,
+                    refract: optics.refract * 1.1 * scale,
+                    frost: optics.panel_frost,
+                    magnify: optics.magnify * 0.5,
+                    tint: super::D2D1_COLOR_F {
+                        a: tint.a * optics.tint,
+                        ..tint
+                    },
+                    ..bar_pane
+                };
+                let frame = super::lens::Frame {
+                    panes: vec![bar_pane, sheet_pane],
+                    pointer: None,
+                    dark: theme.dark,
+                    scale,
+                    split: optics.split,
+                    vibrance: theme.vibrance.min(1.45),
+                    sheen: optics.sheen,
+                    rim_width: 1.4,
+                };
+                assert!(
+                    lens.render(&frame, (px_w as i32, px_h as i32), &glass_tex, (0, 0))
+                        .unwrap()
+                );
+                let mut glass_bgra = vec![0u8; (px_w * px_h * 4) as usize];
+                unsafe {
+                    ctx.CopyResource(&glass_stage, &glass_tex);
+                    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                    ctx.Map(&glass_stage, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                        .unwrap();
+                    for row in 0..px_h as usize {
+                        std::ptr::copy_nonoverlapping(
+                            (mapped.pData as *const u8).add(row * mapped.RowPitch as usize),
+                            glass_bgra.as_mut_ptr().add(row * px_w as usize * 4),
+                            px_w as usize * 4,
+                        );
+                    }
+                    ctx.Unmap(&glass_stage, 0);
+                }
+
+                let cx = ((pad + super::WIDTH / 2.0) * scale) as usize;
+                let cy = ((pad + super::PANEL_TOP + 240.0) * scale) as usize;
+                let p = (cy * px_w as usize + cx) * 4;
+                let sample_lum = (0.0722 * glass_bgra[p] as f32
+                    + 0.7152 * glass_bgra[p + 1] as f32
+                    + 0.2126 * glass_bgra[p + 2] as f32)
+                    / 255.0;
+                if dark {
+                    assert!(
+                        sample_lum <= 0.30,
+                        "dark glass too bright ({sample_lum:.2}) on {kind}"
+                    );
+                } else {
+                    assert!(
+                        sample_lum >= 0.72,
+                        "light glass too dim ({sample_lum:.2}) on {kind}"
+                    );
+                }
+
+                unsafe {
+                    dc.BeginDraw();
+                    dc.SetTransform(&super::Matrix3x2::identity());
+                    dc.Clear(Some(&super::D2D1_COLOR_F::default()));
+                    dc.SetTransform(&super::Matrix3x2::translation(pad, pad));
+                    dc.SetTextAntialiasMode(super::D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                }
+                let painter = super::Painter::new(&dc, theme).unwrap();
+                let field_layout = fonts
+                    .layout(
+                        &super::utf16("bao cao"),
+                        &fonts.field,
+                        super::WIDTH - super::FIELD_X * 2.0 - 36.0,
+                        super::BAR,
+                    )
+                    .unwrap();
+                painter
+                    .text(&field_layout, super::FIELD_X, 0.0, theme.field_text)
+                    .unwrap();
+                let chip_areas = super::chip_rects(&fonts, super::Language::Vi).unwrap();
+                for (idx, (category, &area)) in super::CHIPS.iter().zip(&chip_areas).enumerate() {
+                    let on = idx == 0;
+                    let mut chip_fill = theme.accent;
+                    chip_fill.a = 0.85;
+                    painter
+                        .round(
+                            area,
+                            super::CHIP_HALF,
+                            if on { chip_fill } else { theme.chip },
+                        )
+                        .unwrap();
+                    let label = super::utf16(category.chip(super::Language::Vi));
+                    let layout = fonts
+                        .layout(
+                            &label,
+                            &fonts.chip,
+                            area.right - area.left,
+                            super::CHIP_HALF * 2.0,
+                        )
+                        .unwrap();
+                    painter
+                        .text(
+                            &layout,
+                            area.left,
+                            area.top,
+                            if on { theme.selected_text } else { theme.text },
+                        )
+                        .unwrap();
+                }
+                let mut y = super::PANEL_TOP + 54.0;
+                for (idx, item) in items.iter().enumerate() {
+                    let area =
+                        super::rect(super::PAD, y, super::WIDTH - super::PAD * 2.0, super::ROW);
+                    let active = idx == 0;
+                    if active {
+                        painter.round(area, 22.0, theme.selection).unwrap();
+                        painter.rim(area, 22.0, 0.45, None).unwrap();
+                    }
+                    let mid = area.top + super::ROW / 2.0;
+                    let icon = super::rect(
+                        area.left + 18.0,
+                        mid - super::ICON / 2.0,
+                        super::ICON,
+                        super::ICON,
+                    );
+                    let (key, _) = super::icon_source(item);
+                    match super::glyph_tile(&key) {
+                        Some((symbol, tint)) => painter.tile(symbol, icon, tint).unwrap(),
+                        None => painter
+                            .round(icon, super::ICON * 0.225, theme.tile)
+                            .unwrap(),
+                    }
+                    let x = area.left + 68.0;
+                    let right_pad = match (item.kind.is_link(), active) {
+                        (true, true) => 56.0,
+                        (true, false) | (false, true) => 36.0,
+                        (false, false) => 14.0,
+                    };
+                    let width = area.right - right_pad - x;
+                    let title = fonts
+                        .layout(&super::utf16(&item.name), &fonts.title, width, 22.0)
+                        .unwrap();
+                    let category = super::Category::of(item);
+                    let place = if item.kind == super::Kind::Application {
+                        String::new()
+                    } else {
+                        item.detail.clone()
+                    };
+                    let subtitle = match (category.noun(super::Language::Vi), place.is_empty()) {
+                        ("", _) => place,
+                        (noun, true) => noun.to_owned(),
+                        (noun, false) => format!("{noun} · {place}"),
+                    };
+                    let title_top = if subtitle.is_empty() {
+                        area.top + (super::ROW - 22.0) / 2.0
+                    } else {
+                        area.top + 11.0
+                    };
+                    painter.text(&title, x, title_top, theme.text).unwrap();
+                    if !subtitle.is_empty() {
+                        let sub = fonts.subtitle_layout(&subtitle, width).unwrap();
+                        painter.text(&sub, x, area.top + 33.0, theme.muted).unwrap();
+                    }
+                    if item.kind.is_link() {
+                        let arrow_x = if active {
+                            area.right - 64.0
+                        } else {
+                            area.right - 38.0
+                        };
+                        painter
+                            .text(&fonts.arrow, arrow_x, area.top, theme.muted)
+                            .unwrap();
+                    }
+                    if active {
+                        let _ = painter
+                            .keycap(&fonts, "\u{21B5}", area.right - 16.0, mid)
+                            .unwrap();
+                    }
+                    y += super::ROW;
+                }
+                unsafe { dc.EndDraw(None, None) }.unwrap();
+                let ui_bgra = read_surface(&target);
+
+                let mut composite = bg.pixels.clone();
+                over(&mut composite, &glass_bgra);
+                over(&mut composite, &ui_bgra);
+                if let Some(dir) = &snapshot_dir {
+                    write_bmp(
+                        &dir.join(format!("composite_{mode_name}_on_{kind}.bmp")),
+                        px_w as i32,
+                        px_h as i32,
+                        &composite,
+                    );
+                }
+            }
+        }
+        let _ = text;
     }
 
     #[test]
