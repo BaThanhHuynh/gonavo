@@ -4,7 +4,8 @@ use crate::i18n::{
     format_update_last_checked, format_whats_new, strings,
 };
 use crate::motion::{
-    BOUNCE, GLIDE, HOVER, Motion, PILL, PINCH, PRESS_SCALE, SCROLL, Spring, reduced_motion, stretch,
+    BOUNCE, FrameClock, GLIDE, HOVER, Motion, PILL, PINCH, PRESS_SCALE, SCROLL, Spring,
+    reduced_motion, stretch,
 };
 use crate::notes::{self, Notes};
 use crate::pipe::wide;
@@ -68,8 +69,7 @@ pub const UPDATE_CHANGED: u32 = WM_APP + 8;
 const UPDATE_DONE: u32 = WM_APP + 7;
 const CLASS: &str = "GonavoSettingsWindow";
 const STYLE: u32 = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-const ANIMATION_TIMER: usize = 1;
-const FRAME_MS: u32 = 8;
+const FRAME_TICK: u32 = WM_APP + 12;
 const COPY_TIMER: usize = 2;
 const COPY_MS: u32 = 1800;
 const WHEEL_STEP: f32 = 48.0;
@@ -309,6 +309,7 @@ struct Window {
     surface: Option<Surface>,
     still: bool,
     ticking: bool,
+    clock: Option<FrameClock>,
     frame_at: Option<Instant>,
     arrive: Spring,
     pill: Spring,
@@ -749,6 +750,7 @@ impl Window {
             surface: None,
             still,
             ticking: false,
+            clock: None,
             frame_at: None,
             arrive: Spring::at(if still { 1.0 } else { 0.0 }),
             pill: Spring::at(pill_top(page)),
@@ -799,6 +801,7 @@ impl Window {
 
     fn create(&mut self, hwnd: HWND) {
         self.hwnd = hwnd;
+        self.clock = Some(FrameClock::new(hwnd, FRAME_TICK));
         let dpi = unsafe { GetDpiForWindow(hwnd) };
         let scale = dpi as f32 / 96.0;
         let mut frame = RECT {
@@ -904,7 +907,9 @@ impl Window {
         }
         self.ticking = true;
         self.frame_at = None;
-        unsafe { SetTimer(self.hwnd, ANIMATION_TIMER, FRAME_MS, None) };
+        if let Some(clock) = &self.clock {
+            clock.start();
+        }
     }
 
     fn hover(&self, hit: Hit) -> f32 {
@@ -979,11 +984,16 @@ impl Window {
     }
 
     fn tick(&mut self) {
+        if let Some(clock) = &self.clock {
+            clock.ack();
+        }
         let moving = self.step();
         self.paint();
         if !moving {
             self.ticking = false;
-            unsafe { KillTimer(self.hwnd, ANIMATION_TIMER) };
+            if let Some(clock) = &self.clock {
+                clock.stop();
+            }
         }
     }
 
@@ -3071,7 +3081,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
             0
         }
         WM_ERASEBKGND => 1,
-        WM_TIMER if w == ANIMATION_TIMER => {
+        FRAME_TICK => {
             with(|window| window.tick());
             0
         }
@@ -3109,8 +3119,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
                 let next = window.hit(x, y);
                 if next != window.hovered {
                     window.hovered = next;
-                    window.wake();
-                    window.invalidate();
+                    if window.still {
+                        window.invalidate();
+                    } else {
+                        window.wake();
+                    }
                 }
             });
             0
@@ -3119,8 +3132,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
             with(|window| {
                 window.tracking = false;
                 if window.hovered.take().is_some() {
-                    window.wake();
-                    window.invalidate();
+                    if window.still {
+                        window.invalidate();
+                    } else {
+                        window.wake();
+                    }
                 }
             });
             0

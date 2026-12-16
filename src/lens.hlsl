@@ -28,41 +28,44 @@ float4 vs_main(uint id : SV_VertexID) : SV_Position
     return float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
 }
 
-float round_box(float2 p, float2 half_size, float radius)
+float round_box_grad(float2 p, float2 half_size, float radius, out float2 grad)
 {
     radius = min(radius, min(half_size.x, half_size.y));
     float2 q = abs(p) - half_size + radius;
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+    float2 s = float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
+    float2 mq = max(q, 0.0);
+    float outside = length(mq);
+    float2 g = (outside > 1e-5)
+        ? (mq / outside)
+        : ((q.x > q.y) ? float2(1.0, 0.0) : float2(0.0, 1.0));
+    grad = g * s;
+    return outside + min(max(q.x, q.y), 0.0) - radius;
 }
 
-float shape_distance(uint i, float2 p)
+float shape_distance(uint i, float2 p, out float2 grad)
 {
-    return round_box(p - geom[i].xy, geom[i].zw, form[i].x);
+    return round_box_grad(p - geom[i].xy, geom[i].zw, form[i].x, grad);
 }
 
-float body(float2 p, out float4 weight)
+float body(float2 p, out float4 weight, out float2 grad)
 {
     uint count = (uint)view.w;
-    float d = shape_distance(0, p);
+    float d = shape_distance(0, p, grad);
     weight = float4(1.0, 0.0, 0.0, 0.0);
     [unroll] for (uint i = 1; i < 4; i++)
     {
         if (i >= count)
             break;
-        float other = shape_distance(i, p);
+        float2 other_grad;
+        float other = shape_distance(i, p, other_grad);
         float k = max(form[i].y, 1e-3);
         float h = saturate(0.5 + 0.5 * (other - d) / k);
         d = lerp(other, d, h) - k * h * (1.0 - h);
+        grad = lerp(other_grad, grad, h);
         float4 mine = float4(i == 0, i == 1, i == 2, i == 3);
         weight = weight * h + mine * (1.0 - h);
     }
     return d;
-}
-
-float body_only(float2 p)
-{
-    float4 unused;
-    return body(p, unused);
 }
 
 Material material(float4 w)
@@ -87,13 +90,14 @@ float2 half_of(float4 w)
 float3 backdrop(float2 p, float frost)
 {
     float2 uv = p / view.xy;
+    [branch] if (frost <= 0.001)
+        return sharp.SampleLevel(linear_clamp, uv, 0).rgb;
     float3 soft = light_frost.SampleLevel(linear_clamp, uv, 0).rgb;
-    float3 result;
-    [branch] if (frost <= 1.0)
-        result = lerp(sharp.SampleLevel(linear_clamp, uv, 0).rgb, soft, frost);
-    else
-        result = lerp(soft, heavy_frost.SampleLevel(linear_clamp, uv, 0).rgb, saturate(frost - 1.0));
-    return result;
+    [branch] if (frost >= 0.999 && frost <= 1.001)
+        return soft;
+    [branch] if (frost < 1.0)
+        return lerp(sharp.SampleLevel(linear_clamp, uv, 0).rgb, soft, frost);
+    return lerp(soft, heavy_frost.SampleLevel(linear_clamp, uv, 0).rgb, saturate(frost - 1.0));
 }
 
 float4 ps_main(float4 position : SV_Position) : SV_Target
@@ -101,16 +105,14 @@ float4 ps_main(float4 position : SV_Position) : SV_Target
     float2 p = position.xy - origin.xy;
     float unit = view.z;
     float4 w;
-    float d = body(p, w);
+    float2 grad;
+    float d = body(p, w, grad);
     if (d > 1.0)
         return float4(0.0, 0.0, 0.0, 0.0);
     Material m = material(w);
     float cover = saturate(0.5 - d) * m.form.z;
     float depth = max(-d, 0.0);
 
-    float e = 0.75;
-    float2 grad = float2(body_only(p + float2(e, 0.0)) - body_only(p - float2(e, 0.0)),
-                         body_only(p + float2(0.0, e)) - body_only(p - float2(0.0, e)));
     float2 dir = grad / max(length(grad), 1e-4);
 
     float band = max(m.form.w, 1.0);
@@ -125,7 +127,7 @@ float4 ps_main(float4 position : SV_Position) : SV_Target
     float split = optics.x;
     float frost = m.optic.y * lerp(1.0, 0.4, slope);
     float3 glass;
-    if (split > 0.0 && slope > 0.002)
+    [branch] if (split > 0.0 && slope > 0.002)
     {
         glass = float3(backdrop(at + bend * (1.0 + split), frost).r,
                        backdrop(at + bend, frost).g,
@@ -154,26 +156,29 @@ float4 ps_main(float4 position : SV_Position) : SV_Target
     float back = saturate(-facing);
     bool dark = light.w > 0.5;
 
-    float rim_width = optics.w * unit;
-    float line_ = 1.0 - smoothstep(0.0, rim_width, depth);
-    float hair = 1.0 - smoothstep(0.0, 0.6 * unit, depth);
     float rim = m.optic.w;
     float3 white = float3(1.0, 1.0, 1.0);
-    float rim_light = line_ * (0.10 + 0.62 * (lit * sqrt(lit)) + 0.30 * (back * back)) * rim;
-    glass = lerp(glass, white, saturate(rim_light) * (dark ? 0.85 : 1.0));
+    if (edge > 0.0)
+    {
+        float rim_width = optics.w * unit;
+        float line_ = 1.0 - smoothstep(0.0, rim_width, depth);
+        float hair = 1.0 - smoothstep(0.0, 0.6 * unit, depth);
+        float rim_light = line_ * (0.10 + 0.62 * (lit * sqrt(lit)) + 0.30 * (back * back)) * rim;
+        glass = lerp(glass, white, saturate(rim_light) * (dark ? 0.85 : 1.0));
 
-    float fresnel = (edge * edge * edge) * (0.05 + 0.10 * lit) * rim;
-    glass += fresnel * (dark ? 0.7 : 1.0);
+        float fresnel = (edge * edge * edge) * (0.05 + 0.10 * lit) * rim;
+        glass += fresnel * (dark ? 0.7 : 1.0);
 
-    glass *= 1.0 - (edge * edge * sqrt(edge)) * back * (dark ? 0.22 : 0.10) * rim;
+        glass *= 1.0 - (edge * edge * sqrt(edge)) * back * (dark ? 0.22 : 0.10) * rim;
+
+        float outline = hair * (dark ? 0.35 : 0.12) * rim * (1.0 - lit);
+        glass = lerp(glass, dark ? float3(0.0, 0.0, 0.0) : float3(0.35, 0.38, 0.45), outline * 0.5);
+    }
 
     float2 half_size = half_of(w);
     float from_top = saturate((local.y + half_size.y) / max(half_size.y * 1.15, 1.0));
     float above = 1.0 - from_top;
     glass += white * optics.z * above * above * 0.10;
-
-    float outline = hair * (dark ? 0.35 : 0.12) * rim * (1.0 - lit);
-    glass = lerp(glass, dark ? float3(0.0, 0.0, 0.0) : float3(0.35, 0.38, 0.45), outline * 0.5);
 
     glass = saturate(glass);
     return float4(glass * cover, cover);

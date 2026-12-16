@@ -2,6 +2,89 @@
 
 Each version starts with a short summary, followed by a list of changes, written in every interface language: Vietnamese, English, Simplified Chinese, Japanese, Russian, Korean, Spanish, French and German. Gonavo shows the section that matches its interface language in Settings > Updates, and the release workflow publishes the same section on GitHub Releases.
 
+## v0.2.39
+
+### Tiếng Việt
+
+Tối ưu toàn diện tốc độ khung hình hoạt ảnh và đường vẽ đồ họa Kính lỏng, giúp giao diện mượt đúng tần số quét thực của màn hình (60/120/144/240 Hz).
+
+- Thay bộ hẹn giờ `SetTimer` lệch pha bằng đồng hồ đồng bộ VBlank (`DwmFlush`) cho cả trình khởi chạy, menu chuột phải và cửa sổ Cài đặt, đồng thời chuyển mô phỏng lò xo sang nghiệm giải tích dạng đóng để hoạt ảnh mượt đều không khựng và giữ 0% CPU lúc nhàn rỗi.
+- Tách lớp kính khúc xạ sang một lớp vẽ riêng có bộ đệm khung: khi gõ chữ, trượt thanh chọn hay cuộn danh sách không phải chạy lại đổ bóng kính, khi mở hoặc đóng cửa sổ không phải vẽ lại bề mặt, và khi bật Kính sống không phải vẽ lại chữ.
+- Tối ưu thuật toán đổ bóng GPU bằng đạo hàm trường khoảng cách giải tích trong `lens.hlsl` (giảm một nửa thời gian vẽ GPU) và làm mờ Gauss lấy mẫu tuyến tính trong `frost.hlsl`, kết hợp chụp nền không sao chép trung gian và bỏ độ trễ 110 ms khi mở bảng kết quả.
+- Bỏ lớp dựng trung gian thừa khi bảng kết quả đã hiện đủ độ rõ và lưu đệm bố cục chữ DirectWrite cùng vị trí tô đậm kết quả tìm kiếm để giảm mạnh tải CPU mỗi khung hình.
+
+### English
+
+Overhauled animation pacing and the Liquid Glass rendering pipeline so motion runs smoothly at the display's native refresh rate (60/120/144/240 Hz).
+
+- Replaced out-of-phase `SetTimer` ticks with a VBlank-synchronized `DwmFlush` frame clock across the launcher, context menus and Settings window, and switched spring physics to an exact closed-form analytical solver for jitter-free motion with 0% idle CPU.
+- Separated the refracting glass lens into its own cached composition layer so typing, selection glides and scrolling skip lens shader work completely, open/close presence transitions update only DWM opacity and scale, and live glass refreshes skip Direct2D text redraws.
+- Optimized GPU shaders with analytical SDF gradients in `lens.hlsl` (cutting lens GPU time in half) and hardware linear-sampled Gaussian blur in `frost.hlsl`, paired with zero-copy DIB backdrop upload and removal of the 110 ms panel reveal delay.
+- Removed redundant offscreen `PushLayer` passes at full opacity and cached DirectWrite row text layouts and fuzzy highlight ranges across frames.
+
+### 简体中文
+
+全面优化动画帧率节奏与液态玻璃渲染管线，使界面在 60/120/144/240 Hz 等各类刷新率屏幕上都保持顺滑。
+
+- 用基于 `DwmFlush` 的垂直同步帧时钟替代不同步的 `SetTimer`，覆盖启动器、右键菜单和设置窗口，并将弹簧物理改为精确解析解，消除掉帧抖动且空闲时保持 0% CPU。
+- 将折射玻璃镜头拆分至独立的带缓存合成层：输入文字、切换选中条和滚动列表时完全跳过镜头着色器，窗口打开和关闭动画仅更新 DWM 透明度与缩放，动态玻璃刷新时无需重绘 Direct2D 文字。
+- 使用 `lens.hlsl` 解析距离场梯度（镜头 GPU 耗时减半）与 `frost.hlsl` 硬件线性采样高斯模糊优化着色器，并改为零拷贝背景上传、移除结果面板 110 ms 的人为延迟。
+- 移除满不透明度下的多余离屏 `PushLayer` 通道，并跨帧缓存 DirectWrite 文本布局与模糊匹配高亮范围。
+
+### 日本語
+
+アニメーションのフレーム制御とリキッドグラスの描画パイプラインを全面的に最適化し、60/120/144/240 Hz などの画面リフレッシュレートに合わせて滑らかに動作するようにしました。
+
+- ランチャー、コンテキストメニュー、設定画面の `SetTimer` を `DwmFlush` による VBlank 同期フレームクロックへ置き換え、スプリング計算を厳密な解析解に変更してカクつきを解消し、待機時 CPU 負荷 0% を維持します。
+- 屈折ガラスレンズをキャッシュ付きの独立コンポジション層へ分離し、入力や選択移動・スクロール時はレンズ描画を省略、開閉アニメーションは DWM の不透明度と拡大縮小のみ更新、ライブガラス更新時は Direct2D テキスト再描画を省略します。
+- `lens.hlsl` の解析的 SDF 勾配（レンズ GPU 時間を約半減）と `frost.hlsl` の線形補間ガウスぼかしでシェーダーを高速化し、ゼロコピー背景転送とパネル表示時の 110 ms 遅延削除を実施しました。
+- 完全不透明時の不要なオフスクリーン `PushLayer` を省き、DirectWrite の行テキストレイアウトと強調表示範囲をフレーム間でキャッシュするようにしました。
+
+### Русский
+
+Полностью оптимизированы ритм анимаций и конвейер отрисовки «Жидкого стекла» для плавной работы на родной частоте экрана (60/120/144/240 Гц).
+
+- Таймеры `SetTimer` в окне поиска, контекстных меню и настройках заменены на VBlank-синхронизированный тактовый цикл `DwmFlush`, а физика пружин переведена на точное аналитическое решение без рывков и с нулевой нагрузкой CPU в простое.
+- Преломляющая линза вынесена в отдельный кэшируемый слой композиции: ввод текста, скольжение выделения и прокрутка больше не запускают шейдер линзы, анимации открытия и закрытия обновляют только прозрачность и масштаб в DWM, а «Живое стекло» не перерисовывает текст Direct2D.
+- Шейдеры ускорены за счёт аналитического градиента SDF в `lens.hlsl` (время GPU линзы сокращено вдвое) и билинейного размытия Гаусса в `frost.hlsl`; добавлена загрузка фона без лишнего копирования и убрана задержка 110 мс при раскрытии панели.
+- Убран лишний промежуточный `PushLayer` при полной непрозрачности, а макеты текста DirectWrite и диапазоны подсветки совпадений кэшируются между кадрами.
+
+### 한국어
+
+애니메이션 프레임 동기화와 리퀴드 글래스 렌더링 파이프라인을 전면 최적화해 60/120/144/240 Hz 화면 주사율에 맞춰 매끄럽게 동작하도록 개선했습니다.
+
+- 런처, 컨텍스트 메뉴 및 설정 창의 비동기 `SetTimer`를 `DwmFlush` 기반 VBlank 동기 프레임 클록으로 교체하고 스프링 물리 계산을 정확한 해석 해로 변경해 끊김을 없애며 유휴 시 CPU 0%를 유지합니다.
+- 굴절 유리 렌즈를 캐시되는 별도 컴포지션 레이어로 분리해 입력·선택 이동·스크롤 시 렌즈 셰이더를 건너뛰고, 창 열기/닫기 시 DWM 불투명도와 크기만 갱신하며, 실시간 유리 배경 갱신 시 Direct2D 텍스트를 다시 그리지 않습니다.
+- `lens.hlsl`의 해석적 SDF 그래디언트(렌즈 GPU 시간 절반 단축)와 `frost.hlsl`의 선형 샘플링 가우시안 블러로 셰이더를 최적화하고, 제로 카피 배경 업로드와 패널 표시 110 ms 지연 제거를 적용했습니다.
+- 완전 불투명 상태의 불필요한 오프스크린 `PushLayer`를 제거하고 DirectWrite 텍스트 레이아웃과 강조 범위를 프레임 간 캐시합니다.
+
+### Español
+
+Se optimizaron por completo el ritmo de las animaciones y el flujo gráfico de Cristal líquido para ofrecer fluidez a la frecuencia nativa de la pantalla (60/120/144/240 Hz).
+
+- Se reemplazaron los temporizadores `SetTimer` en el lanzador, los menús contextuales y Configuración por un reloj sincronizado con VBlank (`DwmFlush`) y un cálculo analítico exacto para los resortes, eliminando tirones y manteniendo 0% de CPU en reposo.
+- Se separó la lente refractiva en su propia capa de composición en caché: escribir, deslizar la selección y desplazarse omiten el shader de lente, abrir y cerrar solo ajustan opacidad y escala en DWM, y Cristal en vivo no redibuja el texto Direct2D.
+- Se optimizaron los shaders con gradientes SDF analíticos en `lens.hlsl` (reduciendo a la mitad el tiempo de GPU) y desenfoque gaussiano con muestreo lineal en `frost.hlsl`, junto con carga de fondo sin copias intermedias y la eliminación del retraso de 110 ms al abrir el panel.
+- Se eliminó el paso `PushLayer` innecesario con opacidad completa y se almacenaron en caché los diseños de texto DirectWrite y los rangos resaltados entre fotogramas.
+
+### Français
+
+Refonte complète de la cadence des animations et du pipeline graphique Verre liquide pour une fluidité constante à la fréquence native de l’écran (60/120/144/240 Hz).
+
+- Remplacement des minuteurs `SetTimer` par une horloge synchronisée sur le VBlank (`DwmFlush`) dans le lanceur, les menus contextuels et Paramètres, avec résolution analytique exacte des ressorts sans saccades et 0 % de CPU au repos.
+- Séparation de la lentille réfractive dans sa propre couche de composition mise en cache : la saisie, le glissement de sélection et le défilement évitent le shader de lentille, l’ouverture et la fermeture ne modifient que l’opacité et l’échelle DWM, et Verre en direct ne redessine pas le texte Direct2D.
+- Optimisation des shaders via des gradients SDF analytiques dans `lens.hlsl` (temps GPU divisé par deux) et un flou gaussien à échantillonnage linéaire dans `frost.hlsl`, avec transfert d’arrière-plan sans copie intermédiaire et suppression du délai de 110 ms à l’ouverture du panneau.
+- Suppression du `PushLayer` hors écran inutile à pleine opacité et mise en cache des mises en page DirectWrite et plages mises en évidence entre les images.
+
+### Deutsch
+
+Animations-Timing und die Grafik-Pipeline von Flüssigglas wurden grundlegend optimiert, sodass Bewegungen flüssig mit der nativen Bildwiederholrate (60/120/144/240 Hz) laufen.
+
+- Ungenaue `SetTimer`-Takte in Launcher, Kontextmenüs und Einstellungen wurden durch einen VBlank-synchronisierten `DwmFlush`-Taktgeber und eine exakte analytische Federlösung ersetzt, ohne Ruckler und mit 0 % CPU im Leerlauf.
+- Die brechende Glaslinse liegt nun in einer eigenen zwischengespeicherten Kompositionsebene: Tippen, Auswahlwechsel und Scrollen überspringen den Linsen-Shader vollständig, Ein- und Ausblenden aktualisieren nur DWM-Deckkraft und Skalierung, und Live-Glas zeichnet Direct2D-Text nicht neu.
+- Shader wurden mit analytischen SDF-Gradienten in `lens.hlsl` (halbe GPU-Zeit) und linear abgetastetem Gauß-Weichzeichner in `frost.hlsl` beschleunigt, ergänzt um kopierfreien Hintergrund-Upload und das Entfernen der 110-ms-Verzögerung beim Öffnen der Ergebnisliste.
+- Überflüssige Offscreen-`PushLayer`-Durchläufe bei voller Deckkraft wurden entfernt und DirectWrite-Textlayouts samt Hervorhebungen bildübergreifend zwischengespeichert.
+
 ## v0.2.38
 
 ### Tiếng Việt

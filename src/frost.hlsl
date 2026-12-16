@@ -21,19 +21,35 @@ float4 down_ps(float4 position : SV_Position) : SV_Target
 
 float4 blur_ps(float4 position : SV_Position) : SV_Target
 {
-    int2 last = int2(area.xy) - 1;
-    int2 at = int2(position.xy);
-    int2 stride = int2(taps.xy);
+    float2 inv = 1.0 / area.xy;
+    float2 uv = position.xy * inv;
+    float2 stride = taps.xy * inv;
+    float2 lo = 0.5 * inv;
+    float2 hi = (area.zw - 0.5) * inv;
     int radius = int(taps.w);
     float spread = -0.5 / max(taps.z * taps.z, 1e-4);
-    float4 sum = 0.0;
-    float total = 0.0;
+    float4 sum = source.SampleLevel(linear_clamp, clamp(uv, lo, hi), 0);
+    float total = 1.0;
     [loop]
-    for (int i = -radius; i <= radius; i++)
+    for (int i = 1; i <= radius; i += 2)
     {
-        float weight = exp(float(i * i) * spread);
-        sum += weight * source.Load(int3(clamp(at + stride * i, int2(0, 0), last), 0));
-        total += weight;
+        float w1 = exp(float(i * i) * spread);
+        if (i + 1 <= radius)
+        {
+            float w2 = exp(float((i + 1) * (i + 1)) * spread);
+            float w = w1 + w2;
+            float2 delta = stride * (float(i) + w2 / w);
+            sum += w * (source.SampleLevel(linear_clamp, clamp(uv + delta, lo, hi), 0) +
+                        source.SampleLevel(linear_clamp, clamp(uv - delta, lo, hi), 0));
+            total += 2.0 * w;
+        }
+        else
+        {
+            float2 delta = stride * float(i);
+            sum += w1 * (source.SampleLevel(linear_clamp, clamp(uv + delta, lo, hi), 0) +
+                         source.SampleLevel(linear_clamp, clamp(uv - delta, lo, hi), 0));
+            total += 2.0 * w1;
+        }
     }
     return sum / total;
 }

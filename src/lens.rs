@@ -432,11 +432,11 @@ impl Lens {
                 context.PSSetConstantBuffers(0, Some(&[Some(self.pass.clone())]));
                 context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
             }
+            let scratch_size = frost_size(pictures.size, FROST_DIVISORS[0]);
             for (index, (deviation, divisor)) in
                 [light, heavy].into_iter().zip(FROST_DIVISORS).enumerate()
             {
                 let small = frost_size(pictures.size, divisor);
-                let area = [small.0 as f32, small.1 as f32, 0.0, 0.0];
                 let target = &pictures.targets[index];
                 run(
                     &self.down,
@@ -456,7 +456,12 @@ impl Lens {
                 run(
                     &self.blur,
                     Pass {
-                        area,
+                        area: [
+                            small.0 as f32,
+                            small.1 as f32,
+                            small.0 as f32,
+                            small.1 as f32,
+                        ],
                         taps: [1.0, 0.0, sigma, radius],
                     },
                     &pictures.views[index + 1],
@@ -466,7 +471,12 @@ impl Lens {
                 run(
                     &self.blur,
                     Pass {
-                        area,
+                        area: [
+                            scratch_size.0 as f32,
+                            scratch_size.1 as f32,
+                            small.0 as f32,
+                            small.1 as f32,
+                        ],
                         taps: [0.0, 1.0, sigma, radius],
                     },
                     &pictures.scratch_view,
@@ -476,6 +486,82 @@ impl Lens {
             }
         });
         Ok(())
+    }
+
+    pub fn capture_backdrop(
+        &mut self,
+        left: i32,
+        top: i32,
+        width: i32,
+        height: i32,
+        light: f32,
+        heavy: f32,
+    ) -> Result<Option<f32>> {
+        if width <= 0 || height <= 0 {
+            return Ok(None);
+        }
+        let captured = unsafe {
+            let screen = GetDC(null_mut());
+            if screen.is_null() {
+                return Ok(None);
+            }
+            let memory = CreateCompatibleDC(screen);
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = null_mut();
+            let bitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            let mut result: Result<Option<f32>> = Ok(None);
+            if !memory.is_null() && !bitmap.is_null() && !bits.is_null() {
+                let previous = SelectObject(memory, bitmap);
+                if BitBlt(memory, 0, 0, width, height, screen, left, top, SRCCOPY) != 0 {
+                    let total = width as usize * height as usize;
+                    let raw = std::slice::from_raw_parts(bits as *const u8, total * 4);
+                    let mut sum = 0.0f32;
+                    let mut count = 0u32;
+                    let mut idx = 0usize;
+                    while idx < total {
+                        let at = idx * 4;
+                        sum += (0.0722 * raw[at] as f32
+                            + 0.7152 * raw[at + 1] as f32
+                            + 0.2126 * raw[at + 2] as f32)
+                            / 255.0;
+                        count += 1;
+                        idx += 29;
+                    }
+                    let luminance = sum / count.max(1) as f32;
+                    result = (|| -> Result<Option<f32>> {
+                        let sharp = self.pictures((width, height))?.sharp.clone();
+                        self.context
+                            .UpdateSubresource(&sharp, 0, None, bits, width as u32 * 4, 0);
+                        self.frost(light, heavy)?;
+                        Ok(Some(luminance))
+                    })();
+                }
+                SelectObject(memory, previous);
+            }
+            if !bitmap.is_null() {
+                DeleteObject(bitmap);
+            }
+            if !memory.is_null() {
+                DeleteDC(memory);
+            }
+            ReleaseDC(null_mut(), screen);
+            result
+        };
+        if captured.is_err() {
+            self.pictures = None;
+        }
+        captured
     }
 
     pub fn set_backdrop(&mut self, backdrop: &Backdrop, light: f32, heavy: f32) -> Result<()> {

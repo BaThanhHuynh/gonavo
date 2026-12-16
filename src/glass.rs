@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::mem::size_of;
 use windows::Foundation::{IPropertyValue, PropertyValue, Size};
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
@@ -79,12 +79,16 @@ pub struct Scene {
     _surface: CompositionDrawingSurface,
     root: ContainerVisual,
     layers: Vec<Layer>,
+    lens_visual: SpriteVisual,
+    lens_surface: RefCell<Option<(CompositionDrawingSurface, ICompositionDrawingSurfaceInterop)>>,
+    backdrop_gen: Cell<u64>,
+    drawn_glass: RefCell<Option<(u64, Frame)>>,
     content: SpriteVisual,
     interop: ICompositionDrawingSurfaceInterop,
     size: (i32, i32),
     frost_params: (f32, f32),
     lens: RefCell<Option<Lens>>,
-    lens_wanted: std::cell::Cell<bool>,
+    lens_wanted: Cell<bool>,
     devices: RefCell<(ID3D11Device, ID2D1Device, bool)>,
 }
 
@@ -152,6 +156,13 @@ impl Scene {
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
             DirectXAlphaMode::Premultiplied,
         )?;
+        let lens_visual = compositor.CreateSpriteVisual()?;
+        lens_visual.SetSize(Vector2 {
+            X: width as f32,
+            Y: height as f32,
+        })?;
+        lens_visual.SetIsVisible(false)?;
+        children.InsertAtTop(&lens_visual)?;
         let content = compositor.CreateSpriteVisual()?;
         content.SetBrush(&compositor.CreateSurfaceBrushWithSurface(&surface)?)?;
         content.SetSize(Vector2 {
@@ -169,12 +180,16 @@ impl Scene {
             _surface: surface,
             root,
             layers: built,
+            lens_visual,
+            lens_surface: RefCell::new(None),
+            backdrop_gen: Cell::new(0),
+            drawn_glass: RefCell::new(None),
             content,
             interop,
             size: (width, height),
             frost_params: (FROST, VIBRANCE),
             lens: RefCell::new(None),
-            lens_wanted: std::cell::Cell::new(false),
+            lens_wanted: Cell::new(false),
             devices: RefCell::new((d3d, d2d, hardware)),
         })
     }
@@ -204,6 +219,10 @@ impl Scene {
             })
         }?;
         self.content.SetSize(Vector2 {
+            X: width as f32,
+            Y: height as f32,
+        })?;
+        self.lens_visual.SetSize(Vector2 {
             X: width as f32,
             Y: height as f32,
         })?;
@@ -285,6 +304,9 @@ impl Scene {
         }?;
         self.dxgi.replace(dxgi);
         self.lens.replace(None);
+        self.hide_lens_layer();
+        self.backdrop_gen
+            .set(self.backdrop_gen.get().wrapping_add(1));
         self.devices.replace((d3d, d2d, hardware));
         if self.lens_wanted.get() {
             self.enable_lens();
@@ -315,9 +337,37 @@ impl Scene {
         };
         if lens.set_backdrop(backdrop, light, heavy).is_err() {
             lens.release();
+            self.hide_lens_layer();
             return false;
         }
+        self.backdrop_gen
+            .set(self.backdrop_gen.get().wrapping_add(1));
         true
+    }
+
+    pub fn capture_backdrop(
+        &self,
+        left: i32,
+        top: i32,
+        width: i32,
+        height: i32,
+        light: f32,
+        heavy: f32,
+    ) -> Option<f32> {
+        let mut lens = self.lens.borrow_mut();
+        let lens = lens.as_mut()?;
+        match lens.capture_backdrop(left, top, width, height, light, heavy) {
+            Ok(Some(luminance)) => {
+                self.backdrop_gen
+                    .set(self.backdrop_gen.get().wrapping_add(1));
+                Some(luminance)
+            }
+            _ => {
+                lens.release();
+                self.hide_lens_layer();
+                None
+            }
+        }
     }
 
     pub fn start_live(&self, monitor: HMONITOR) -> bool {
@@ -338,10 +388,15 @@ impl Scene {
     }
 
     pub fn poll_live(&self, window: (i32, i32, i32, i32), light: f32, heavy: f32) -> Result<bool> {
-        match self.lens.borrow_mut().as_mut() {
-            Some(lens) => lens.poll_live(window, light, heavy),
-            None => Ok(false),
+        let changed = match self.lens.borrow_mut().as_mut() {
+            Some(lens) => lens.poll_live(window, light, heavy)?,
+            None => false,
+        };
+        if changed {
+            self.backdrop_gen
+                .set(self.backdrop_gen.get().wrapping_add(1));
         }
+        Ok(changed)
     }
 
     pub fn refracts(&self) -> bool {
@@ -356,6 +411,72 @@ impl Scene {
         if let Some(lens) = self.lens.borrow_mut().as_mut() {
             lens.release();
         }
+        self.hide_lens_layer();
+    }
+
+    fn hide_lens_layer(&self) {
+        let _ = self.lens_visual.SetIsVisible(false);
+        let _ = self.lens_visual.SetBrush(None);
+        self.lens_surface.replace(None);
+        self.drawn_glass.replace(None);
+    }
+
+    fn ensure_lens_interop(&self) -> Result<ICompositionDrawingSurfaceInterop> {
+        if let Some((_, interop)) = self.lens_surface.borrow().as_ref() {
+            return Ok(interop.clone());
+        }
+        let surface = self.graphics.CreateDrawingSurface(
+            Size {
+                Width: self.size.0 as f32,
+                Height: self.size.1 as f32,
+            },
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            DirectXAlphaMode::Premultiplied,
+        )?;
+        self.lens_visual
+            .SetBrush(&self.compositor.CreateSurfaceBrushWithSurface(&surface)?)?;
+        self.lens_visual.SetSize(Vector2 {
+            X: self.size.0 as f32,
+            Y: self.size.1 as f32,
+        })?;
+        let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
+        self.lens_surface.replace(Some((surface, interop.clone())));
+        Ok(interop)
+    }
+
+    pub fn redraw_lens(&self, frame: &Frame) -> Result<bool> {
+        if !self.refracts() || frame.panes.is_empty() {
+            self.hide_lens_layer();
+            return Ok(false);
+        }
+        let generation = self.backdrop_gen.get();
+        if self
+            .drawn_glass
+            .borrow()
+            .as_ref()
+            .is_some_and(|(drawn_gen, drawn_frame)| {
+                *drawn_gen == generation && drawn_frame == frame
+            })
+        {
+            return Ok(true);
+        }
+        let interop = self.ensure_lens_interop()?;
+        let mut offset = POINT::default();
+        let context: ID2D1DeviceContext = unsafe { interop.BeginDraw(None, &mut offset) }?;
+        let rendered = match self.lens.borrow_mut().as_mut() {
+            Some(lens) => target_texture(&context)
+                .and_then(|surface| lens.render(frame, self.size, &surface, (offset.x, offset.y))),
+            None => Ok(false),
+        };
+        let ended = unsafe { interop.EndDraw() };
+        let ok = rendered.and_then(|drawn| ended.map(|()| drawn))?;
+        if ok {
+            self.lens_visual.SetIsVisible(true)?;
+            self.drawn_glass.replace(Some((generation, frame.clone())));
+        } else {
+            self.hide_lens_layer();
+        }
+        Ok(ok)
     }
 
     pub fn trim(&self) {
@@ -380,25 +501,27 @@ impl Scene {
         glass: Option<&Frame>,
         paint: impl FnOnce(&ID2D1DeviceContext) -> Result<()>,
     ) -> Result<()> {
+        match glass {
+            Some(frame) => {
+                self.redraw_lens(frame)?;
+            }
+            None => {
+                if self.lens_surface.borrow().is_some() || self.drawn_glass.borrow().is_some() {
+                    self.hide_lens_layer();
+                }
+            }
+        }
         let mut offset = POINT::default();
         let context: ID2D1DeviceContext = unsafe { self.interop.BeginDraw(None, &mut offset) }?;
         let shift = Matrix3x2::translation(offset.x as f32, offset.y as f32);
-        let refracted = match (glass, self.lens.borrow_mut().as_mut()) {
-            (Some(frame), Some(lens)) => unsafe { context.Flush(None, None) }
-                .and_then(|()| target_texture(&context))
-                .and_then(|surface| lens.render(frame, self.size, &surface, (offset.x, offset.y))),
-            _ => Ok(false),
-        };
-        let painted = refracted.and_then(|refracted| {
+        let painted = {
             unsafe {
-                if !refracted {
-                    context.SetTransform(&shift);
-                    context.Clear(Some(&D2D1_COLOR_F::default()));
-                }
+                context.SetTransform(&shift);
+                context.Clear(Some(&D2D1_COLOR_F::default()));
                 context.SetTransform(&(Matrix3x2::scale(scale, scale) * shift));
             }
             paint(&context)
-        });
+        };
         let ended = unsafe { self.interop.EndDraw() };
         painted.and(ended)
     }

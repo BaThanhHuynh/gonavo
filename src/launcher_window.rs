@@ -14,8 +14,8 @@ use crate::icons::{self, Image, Request, Source};
 use crate::launcher::{self, Candidate, Hotkey, Kind};
 use crate::lens::{self, Pane};
 use crate::motion::{
-    ARRIVE, ARRIVE_MS, BOUNCE, GLIDE, GROW, HOVER, PILL, PINCH, PRESS_SCALE, SCROLL, SETTLE,
-    Spring, ease, out_expo, reduced_motion, stretch,
+    ARRIVE, ARRIVE_MS, BOUNCE, FrameClock, GLIDE, GROW, HOVER, PILL, PINCH, PRESS_SCALE, SCROLL,
+    SETTLE, Spring, ease, out_expo, reduced_motion, stretch,
 };
 use crate::pipe::wide;
 use crate::settings::{GlassStyle, Settings};
@@ -98,7 +98,6 @@ const EDIT_ID: i32 = 1001;
 const ID_HOTKEY: i32 = 1;
 const SEARCH_STATUS_TIMER: usize = 2;
 const CARET_TIMER: usize = 3;
-const FRAME_TIMER: usize = 4;
 const CLIPBOARD_TIMER: usize = 5;
 const WEB_DEBOUNCE_TIMER: usize = 6;
 const IDLE_TRIM_TIMER: usize = 7;
@@ -115,6 +114,7 @@ const SHOW_LAUNCHER: u32 = WM_APP + 5;
 const OPEN_SETTINGS: u32 = WM_APP + 6;
 const SETTINGS_CHANGED: u32 = WM_APP + 9;
 const LIVE_TICK: u32 = WM_APP + 10;
+const FRAME_TICK: u32 = WM_APP + 11;
 static SETTINGS_AT_START: AtomicBool = AtomicBool::new(false);
 static UPDATED_AT_START: AtomicBool = AtomicBool::new(false);
 const MENU_OPEN: usize = 1;
@@ -404,6 +404,16 @@ enum Presence {
     Closing(Instant),
 }
 
+struct RowLayouts {
+    title: IDWriteTextLayout,
+    subtitle: Option<IDWriteTextLayout>,
+}
+
+struct StepResult {
+    moving: bool,
+    surface_dirty: bool,
+}
+
 struct Fonts {
     factory: IDWriteFactory,
     field: IDWriteTextFormat,
@@ -414,6 +424,7 @@ struct Fonts {
     head: IDWriteTextFormat,
     initial: IDWriteTextFormat,
     keycap: IDWriteTextFormat,
+    arrow: IDWriteTextLayout,
     family: Vec<u16>,
 }
 
@@ -464,8 +475,10 @@ struct Ui {
     scroll_now: Cell<f32>,
     last_frame: Cell<Instant>,
     animating: Cell<bool>,
+    clock: RefCell<Option<FrameClock>>,
     presence: Cell<Presence>,
     panel_in: Cell<Option<Instant>>,
+    last_panel_alpha: Cell<f32>,
     field: RefCell<Field>,
     auto_selected: Cell<bool>,
     field_scroll: Cell<f32>,
@@ -482,6 +495,7 @@ struct Ui {
     found: RefCell<Vec<Candidate>>,
     items: RefCell<Vec<Candidate>>,
     items_query: RefCell<String>,
+    row_cache: RefCell<HashMap<(usize, i32), RowLayouts>>,
     icons: RefCell<HashMap<String, Icon>>,
     icon_channel: RefCell<Option<(Sender<Request>, Receiver<Image>)>>,
     outgoing: Sender<Work>,
@@ -637,8 +651,10 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         scroll_now: Cell::new(0.0),
         last_frame: Cell::new(Instant::now()),
         animating: Cell::new(false),
+        clock: RefCell::new(None),
         presence: Cell::new(Presence::Hidden),
         panel_in: Cell::new(None),
+        last_panel_alpha: Cell::new(0.0),
         field: RefCell::new(Field::default()),
         auto_selected: Cell::new(false),
         field_scroll: Cell::new(0.0),
@@ -655,6 +671,7 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         found: RefCell::new(Vec::new()),
         items: RefCell::new(Vec::new()),
         items_query: RefCell::new(String::new()),
+        row_cache: RefCell::new(HashMap::new()),
         icons: RefCell::new(HashMap::new()),
         icon_channel: RefCell::new(None),
         outgoing,
@@ -730,6 +747,7 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         scene.enable_lens();
     }
     ui.scene.replace(Some(scene));
+    ui.clock.replace(Some(FrameClock::new(hwnd, FRAME_TICK)));
     ui.icon_channel.replace(Some(icons::spawn(hwnd, ICON_DONE)));
     ui.add_tray();
     let registered = ui.register_hotkey();
@@ -1019,6 +1037,20 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
                 ui.stop_live();
             }
         }
+        FRAME_TICK => {
+            if let Some(clock) = ui.clock.borrow().as_ref() {
+                clock.ack();
+            }
+            let step = ui.step();
+            if !step.moving {
+                ui.stop_animation();
+            }
+            if step.surface_dirty {
+                ui.render();
+            } else if step.moving || ui.presence.get() != Presence::Hidden {
+                ui.update_presence();
+            }
+        }
         ICON_DONE => ui.receive_icons(),
         SHOW_LAUNCHER => {
             if !ui.dragging.get() {
@@ -1070,12 +1102,6 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
                     }
                 }
             }
-            FRAME_TIMER => {
-                if !ui.step() {
-                    ui.stop_animation();
-                }
-                ui.render();
-            }
             WEB_DEBOUNCE_TIMER => {
                 unsafe { KillTimer(hwnd, WEB_DEBOUNCE_TIMER) };
                 if let Some(job) = ui.web_pending.borrow_mut().take() {
@@ -1104,6 +1130,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
             ui.invalidate();
         }
         WM_DESTROY => unsafe {
+            ui.clock.borrow_mut().take();
             ui.forget_backdrop();
             crate::glass::release_shared();
             UnregisterHotKey(hwnd, ID_HOTKEY);
@@ -1190,15 +1217,19 @@ impl Fonts {
             keycap.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             keycap.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
         }
+        let title = make(17.0, true)?;
+        let arrow = unsafe { factory.CreateTextLayout(&utf16("\u{2197}"), &title, 24.0, ROW) }?;
+        unsafe { arrow.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING) }?;
         Ok(Self {
             field: make(FIELD_SIZE, false)?,
-            title: make(17.0, true)?,
+            title,
             subtitle: make(15.0, true)?,
             chip,
             cell,
             head,
             initial,
             keycap,
+            arrow,
             factory,
             family,
         })
@@ -1318,6 +1349,7 @@ impl Ui {
         }
         if changed {
             self.icons.borrow_mut().clear();
+            self.row_cache.borrow_mut().clear();
             let font = unsafe {
                 CreateFontW(
                     -self.px(FIELD_SIZE),
@@ -1438,13 +1470,53 @@ impl Ui {
             Ok(false) => {}
             Ok(true) => {
                 self.live_failures.set(0);
-                self.render();
+                self.redraw_live_lens();
             }
             Err(_) => {
                 self.stop_live();
                 self.retry_live();
             }
         }
+    }
+
+    fn redraw_live_lens(&self) {
+        if self.scene.borrow().is_none() || self.dragging.get() {
+            return;
+        }
+        let theme = self.theme.get();
+        let alpha = self.panel_alpha();
+        let bottom = self.sheet_bottom();
+        let tint = self.glass_tint(theme);
+        let pointer = if theme.liquid {
+            self.cursor.get()
+        } else {
+            None
+        };
+        let frame = self.glass_frame(theme, tint, bottom, alpha, pointer);
+        let drawn = self
+            .scene
+            .borrow()
+            .as_ref()
+            .map(|scene| scene.redraw_lens(&frame));
+        match drawn {
+            Some(Ok(true)) => {}
+            _ => self.render(),
+        }
+    }
+
+    fn glass_tint(&self, theme: Theme) -> D2D1_COLOR_F {
+        let mut tint = theme.panel;
+        if theme.glass {
+            let lum = self.luminance.get();
+            tint.a = if !theme.dark {
+                0.62 + ((0.65 - lum) / 0.50).clamp(0.0, 1.0) * 0.20
+            } else if theme.liquid {
+                0.26 + ((lum - 0.30) / 0.50).clamp(0.0, 1.0) * 0.32
+            } else {
+                0.42 + ((lum - 0.35) / 0.45).clamp(0.0, 1.0) * 0.36
+            };
+        }
+        tint
     }
 
     fn capture_backdrop(&self) -> bool {
@@ -1464,16 +1536,17 @@ impl Ui {
             window.right - window.left,
             window.bottom - window.top,
         );
-        let Some(backdrop) = lens::capture(left, top, width, height) else {
-            return false;
-        };
-        self.luminance.set(backdrop.luminance);
         let scale = self.scale();
         let heavy = theme.blur * scale;
-        self.scene
-            .borrow()
-            .as_ref()
-            .is_some_and(|scene| scene.set_backdrop(&backdrop, LIGHT_FROST * scale, heavy))
+        let captured = self.scene.borrow().as_ref().and_then(|scene| {
+            scene.capture_backdrop(left, top, width, height, LIGHT_FROST * scale, heavy)
+        });
+        if let Some(luminance) = captured {
+            self.luminance.set(luminance);
+            true
+        } else {
+            false
+        }
     }
 
     fn glass_frame(
@@ -1815,6 +1888,7 @@ impl Ui {
             if let Ok(fonts) = Fonts::new(next_lang) {
                 self.fonts.replace(fonts);
             }
+            self.row_cache.borrow_mut().clear();
             self.actions.replace(crate::actions::candidates(next_lang));
             self.web_cache.borrow_mut().clear();
             self.refresh_tray();
@@ -2038,6 +2112,7 @@ impl Ui {
             web.shrink_to_fit();
         }
         self.web_cache.borrow_mut().clear();
+        self.row_cache.borrow_mut().clear();
         self.recent.borrow_mut().take();
         {
             let mut bookmarks = self.bookmarks.borrow_mut();
@@ -2062,12 +2137,16 @@ impl Ui {
             return;
         }
         self.last_frame.set(Instant::now());
-        unsafe { SetTimer(self.hwnd.get(), FRAME_TIMER, 8, None) };
+        if let Some(clock) = self.clock.borrow().as_ref() {
+            clock.start();
+        }
     }
 
     fn stop_animation(&self) {
         self.animating.set(false);
-        unsafe { KillTimer(self.hwnd.get(), FRAME_TIMER) };
+        if let Some(clock) = self.clock.borrow().as_ref() {
+            clock.stop();
+        }
     }
 
     fn invalidate(&self) {
@@ -2268,12 +2347,7 @@ impl Ui {
 
     fn panel_opened(&self) {
         if self.panel_in.get().is_none() {
-            let delay = match self.presence.get() {
-                Presence::Opening(at) if at.elapsed() < Duration::from_millis(100) => 110,
-                _ => 0,
-            };
-            self.panel_in
-                .set(Some(Instant::now() + Duration::from_millis(delay)));
+            self.panel_in.set(Some(Instant::now()));
             self.animate();
         }
     }
@@ -2415,6 +2489,7 @@ impl Ui {
     }
 
     fn arrange(&self, unavailable: bool) {
+        self.row_cache.borrow_mut().clear();
         let lang = self.lang.get();
         let text = strings(lang);
         let previous = self.item_at(self.selected.get()).map(|item| item.target);
@@ -2820,11 +2895,11 @@ impl Ui {
         }
     }
 
-    fn step(&self) -> bool {
+    fn step(&self) -> StepResult {
         let now = Instant::now();
         let dt = (now - self.last_frame.get()).as_secs_f32().clamp(0.0, 0.05);
         self.last_frame.set(now);
-        let mut moving = false;
+        let mut surface_dirty = false;
         let still = self.still.get();
         match self.slot(self.selected.get()) {
             Some((slot, area)) if self.highlight_visible() => {
@@ -2838,24 +2913,31 @@ impl Ui {
                     (current.bottom, target.bottom),
                 ]
                 .map(|(x, target)| (Spring { x, v: 0.0 }, target));
+                let mut edge_moving = false;
                 for (index, (spring, target)) in edges.iter_mut().enumerate() {
                     spring.v = speed[index];
-                    moving |= spring.toward(*target, PILL, dt, still);
+                    edge_moving |= spring.toward(*target, PILL, dt, still);
                 }
                 self.highlight_speed.set(edges.map(|(spring, _)| spring.v));
                 let mut lens = self.lens_alpha.get();
-                moving |= lens.toward_within(1.0, GLIDE, dt, still, 0.01, 0.1);
+                let lens_moving = lens.toward_within(1.0, GLIDE, dt, still, 0.01, 0.1);
                 self.lens_alpha.set(lens);
                 let [left, top, right, bottom] = edges.map(|(spring, _)| spring.x);
-                self.highlight.set(Some(D2D_RECT_F {
+                let next = D2D_RECT_F {
                     left,
                     top,
                     right,
                     bottom,
-                }));
+                };
+                if edge_moving || lens_moving || self.highlight.get() != Some(next) {
+                    surface_dirty = true;
+                }
+                self.highlight.set(Some(next));
             }
             _ => {
-                self.highlight.set(None);
+                if self.highlight.replace(None).is_some() {
+                    surface_dirty = true;
+                }
                 self.highlight_speed.set([0.0; 4]);
                 self.lens_alpha.set(Spring::at(0.0));
             }
@@ -2864,27 +2946,42 @@ impl Ui {
             x: self.scroll_now.get(),
             v: self.scroll_speed.get(),
         };
-        moving |= scroll.toward_within(self.scroll.get(), SCROLL, dt, still, 0.05, 1.0);
+        let scroll_moving = scroll.toward_within(self.scroll.get(), SCROLL, dt, still, 0.05, 1.0);
+        if scroll_moving || (scroll.x - self.scroll_now.get()).abs() > 1e-4 {
+            surface_dirty = true;
+        }
         self.scroll_now.set(scroll.x);
         self.scroll_speed.set(scroll.v);
-        moving |= self.step_touch(dt, still);
-        if let Some(start) = self.panel_in.get() {
-            moving |= now < start + Duration::from_millis(160);
+        surface_dirty |= self.step_touch(dt, still);
+        let next_alpha = self.panel_alpha();
+        if (next_alpha - self.last_panel_alpha.get()).abs() > 1e-4 {
+            surface_dirty = true;
         }
-        if self.panel_visible() && self.panel_alpha() > 0.0 {
+        if let Some(start) = self.panel_in.get()
+            && now < start + Duration::from_millis(160)
+        {
+            surface_dirty = true;
+        }
+        if self.panel_visible() && next_alpha > 0.0 {
             let target = self.panel_bottom();
-            let mut sheet = self.sheet.get().unwrap_or_else(|| {
+            let prev_sheet = self.sheet.get();
+            let mut sheet = prev_sheet.unwrap_or_else(|| {
                 self.melt.set(Spring::at(BUD_MELT));
                 Spring::at((PANEL_TOP + BUD).min(target))
             });
-            moving |= sheet.toward(target, GROW, dt, still);
+            let sheet_moving = sheet.toward(target, GROW, dt, still);
             self.sheet.set(Some(sheet));
-            let mut melt = self.melt.get();
-            moving |= melt.toward(MELT, SETTLE, dt, still);
+            let prev_melt = self.melt.get();
+            let mut melt = prev_melt;
+            let melt_moving = melt.toward(MELT, SETTLE, dt, still);
             self.melt.set(melt);
-        } else {
-            self.sheet.set(None);
+            if sheet_moving || melt_moving || prev_sheet != Some(sheet) || prev_melt != melt {
+                surface_dirty = true;
+            }
+        } else if self.sheet.replace(None).is_some() {
+            surface_dirty = true;
         }
+        let mut moving = surface_dirty;
         match self.presence.get() {
             Presence::Opening(at) => {
                 if at.elapsed() >= Duration::from_millis(ARRIVE_MS) {
@@ -2898,13 +2995,37 @@ impl Ui {
                     self.presence.set(Presence::Hidden);
                     unsafe { ShowWindow(self.hwnd.get(), SW_HIDE) };
                     self.forget_backdrop();
-                    return false;
+                    return StepResult {
+                        moving: false,
+                        surface_dirty: false,
+                    };
                 }
                 moving = true;
             }
             _ => {}
         }
-        moving
+        StepResult {
+            moving,
+            surface_dirty,
+        }
+    }
+
+    fn update_presence(&self) {
+        if self.dragging.get() {
+            return;
+        }
+        let scale = self.scale();
+        let (fade, zoom) = self.presence();
+        if let Some(scene) = self.scene.borrow().as_ref() {
+            let _ = scene.set_presence(
+                fade,
+                zoom,
+                Vector2 {
+                    X: WIDTH * scale / 2.0,
+                    Y: BAR * scale / 2.0,
+                },
+            );
+        }
     }
 
     fn step_touch(&self, dt: f32, still: bool) -> bool {
@@ -3673,18 +3794,9 @@ impl Ui {
         let scale = self.scale();
         let panel = self.panel_visible();
         let alpha = self.panel_alpha();
+        self.last_panel_alpha.set(alpha);
         let bottom = self.sheet_bottom();
-        let mut tint = theme.panel;
-        if theme.glass {
-            let lum = self.luminance.get();
-            tint.a = if !theme.dark {
-                0.62 + ((0.65 - lum) / 0.50).clamp(0.0, 1.0) * 0.20
-            } else if theme.liquid {
-                0.26 + ((lum - 0.30) / 0.50).clamp(0.0, 1.0) * 0.32
-            } else {
-                0.42 + ((lum - 0.35) / 0.45).clamp(0.0, 1.0) * 0.36
-            };
-        }
+        let tint = self.glass_tint(theme);
         let (fade, zoom) = self.presence();
         let refracting =
             uses_lens(theme) && self.scene.borrow().as_ref().is_some_and(Scene::refracts);
@@ -3788,7 +3900,10 @@ impl Ui {
             }
             self.draw_field(&painter)?;
             if panel && alpha > 0.0 {
-                painter.push_opacity(alpha, None);
+                let fade_panel = alpha < 0.999;
+                if fade_panel {
+                    painter.push_opacity(alpha, None);
+                }
                 let sheet = rect(0.0, PANEL_TOP, WIDTH, (bottom - PANEL_TOP).max(0.0));
                 if !theme.glass {
                     painter.round(sheet, sheet_radius, theme.panel)?;
@@ -3817,7 +3932,9 @@ impl Ui {
                     self.draw_rows(&painter, &keys, bottom)?;
                     painter.unclip();
                 }
-                painter.pop();
+                if fade_panel {
+                    painter.pop();
+                }
             }
             Ok(())
         });
@@ -4118,7 +4235,7 @@ impl Ui {
         painter: &Painter,
         icons: &mut HashMap<String, Icon>,
         key: &str,
-        item: &Candidate,
+        (item_index, item): (usize, &Candidate),
         area: D2D_RECT_F,
         (selected, active): (bool, bool),
     ) -> windows::core::Result<()> {
@@ -4140,56 +4257,71 @@ impl Ui {
             (false, false) => 14.0,
         };
         let width = area.right - right_pad - x;
-        let title = fonts.layout(&utf16(&item.name), &fonts.title, width, 22.0)?;
-        if item.kind != Kind::Calc {
-            for range in matched_ranges(&item.name, &self.items_query.borrow()) {
-                unsafe { title.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range) }?;
+        let cache_key = (item_index, (width * 10.0).round() as i32);
+        let mut cache = self.row_cache.borrow_mut();
+        let cached = match cache.entry(cache_key) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let title = fonts.layout(&utf16(&item.name), &fonts.title, width, 22.0)?;
+                if item.kind != Kind::Calc {
+                    for range in matched_ranges(&item.name, &self.items_query.borrow()) {
+                        unsafe { title.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range) }?;
+                    }
+                }
+                let category = Category::of(item);
+                let place = if item.kind == Kind::Application
+                    || (item.kind == Kind::Action
+                        && self.mode.get() == Mode::Actions
+                        && self.items_query.borrow().is_empty())
+                {
+                    ""
+                } else {
+                    item.detail.as_str()
+                };
+                let subtitle = match (category.noun(lang), place.is_empty()) {
+                    ("", _) => {
+                        if place.is_empty() {
+                            None
+                        } else {
+                            Some(fonts.subtitle_layout(place, width)?)
+                        }
+                    }
+                    (noun, true) => Some(fonts.subtitle_layout(noun, width)?),
+                    (noun, false) => {
+                        let joined = format!("{noun} · {place}");
+                        Some(fonts.subtitle_layout(&joined, width)?)
+                    }
+                };
+                entry.insert(RowLayouts { title, subtitle })
             }
-        }
+        };
         let text = if selected {
             theme.selected_text
         } else {
             theme.text
         };
-        let category = Category::of(item);
-        let place = if item.kind == Kind::Application
-            || (item.kind == Kind::Action
-                && self.mode.get() == Mode::Actions
-                && self.items_query.borrow().is_empty())
-        {
-            String::new()
-        } else {
-            item.detail.clone()
-        };
-        let subtitle = match (category.noun(lang), place.is_empty()) {
-            ("", _) => place,
-            (noun, true) => noun.to_owned(),
-            (noun, false) => format!("{noun} · {place}"),
-        };
-        let title_top = if subtitle.is_empty() {
+        let title_top = if cached.subtitle.is_none() {
             top + (ROW - 22.0) / 2.0
         } else {
             top + 11.0
         };
-        painter.text(&title, x, title_top, text)?;
+        painter.text(&cached.title, x, title_top, text)?;
         let muted = if selected {
             theme.selected_text
         } else {
             theme.muted
         };
-        if !subtitle.is_empty() {
-            let layout = fonts.subtitle_layout(&subtitle, width)?;
-            painter.text(&layout, x, top + 33.0, muted)?;
+        if let Some(layout) = &cached.subtitle {
+            painter.text(layout, x, top + 33.0, muted)?;
         }
+        drop(cache);
         if item.kind.is_link() {
-            let arrow = fonts.layout(&utf16("\u{2197}"), &fonts.title, 24.0, ROW)?;
-            unsafe { arrow.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING) }?;
             let arrow_x = if active {
                 area.right - 64.0
             } else {
                 area.right - 38.0
             };
-            painter.text(&arrow, arrow_x, top, muted)?;
+            painter.text(&fonts.arrow, arrow_x, top, muted)?;
         }
         if active {
             let _ = painter.keycap(&fonts, "\u{21B5}", area.right - 16.0, middle)?;
@@ -4332,7 +4464,7 @@ impl Ui {
                     painter,
                     &mut icons,
                     key,
-                    &items[item],
+                    (item, &items[item]),
                     area,
                     (pointed && *index == selected, *index == selected),
                 )?,

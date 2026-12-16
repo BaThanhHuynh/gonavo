@@ -1,5 +1,5 @@
 use crate::glass::{Scene, Shape};
-use crate::motion::{BOUNCE, GLIDE, PILL, Spring, ease, reduced_motion, stretch};
+use crate::motion::{BOUNCE, FrameClock, GLIDE, PILL, Spring, ease, reduced_motion, stretch};
 use crate::pipe::wide;
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -54,8 +54,7 @@ const TEXT_L_CHECK: f32 = 26.0;
 const TEXT_R: f32 = 14.0;
 const SHORTCUT_GAP: f32 = 32.0;
 const MIN_WIDTH: f32 = 160.0;
-const MENU_TIMER: usize = 1;
-const FRAME_MS: u32 = 8;
+const MENU_TICK: u32 = WM_APP + 1;
 const OPEN_SCALE: f32 = 0.92;
 const CLOSE_SCALE: f32 = 0.96;
 const CLOSE_S: f32 = 0.11;
@@ -130,6 +129,7 @@ struct State {
     hover: Option<usize>,
     still: bool,
     ticking: bool,
+    clock: FrameClock,
     frame_at: Option<Instant>,
     present: Spring,
     origin: Vector2,
@@ -483,6 +483,7 @@ pub(crate) fn show(owner: HWND, entries: Vec<Entry>, options: Options) -> usize 
         hover: initial_hover,
         still,
         ticking: false,
+        clock: FrameClock::new(hwnd, MENU_TICK),
         frame_at: None,
         present: Spring::at(if still { 1.0 } else { 0.0 }),
         origin,
@@ -542,13 +543,15 @@ fn fade_out(hwnd: HWND) {
             return false;
         }
         state.leaving = Some(Instant::now());
+        state.ticking = true;
+        state.frame_at = None;
+        state.clock.start();
         true
     })
     .unwrap_or(false);
     if !animate {
         return;
     }
-    unsafe { SetTimer(hwnd, MENU_TIMER, FRAME_MS, None) };
     let mut message = MSG::default();
     while with_active(|state| state.leaving.is_some()).unwrap_or(false)
         && unsafe { IsWindow(hwnd) } != 0
@@ -568,7 +571,7 @@ fn fade_out(hwnd: HWND) {
             DispatchMessageW(&message);
         }
     }
-    unsafe { KillTimer(hwnd, MENU_TIMER) };
+    with_active(|state| state.clock.stop());
 }
 
 fn swallow_anchor_click(menu: HWND, message: &MSG) -> bool {
@@ -585,19 +588,15 @@ fn swallow_anchor_click(menu: HWND, message: &MSG) -> bool {
     true
 }
 
-fn kick(hwnd: HWND) {
-    let start = with_active(|state| {
+fn kick(_hwnd: HWND) {
+    with_active(|state| {
         if state.ticking {
-            return false;
+            return;
         }
         state.ticking = true;
         state.frame_at = None;
-        true
-    })
-    .unwrap_or(false);
-    if start {
-        unsafe { SetTimer(hwnd, MENU_TIMER, FRAME_MS, None) };
-    }
+        state.clock.start();
+    });
 }
 
 fn advance(state: &mut State) -> (bool, bool) {
@@ -934,14 +933,17 @@ unsafe extern "system" fn menu_proc(
             0
         }
         WM_ERASEBKGND => 1,
-        WM_TIMER if wparam == MENU_TIMER => {
-            let stop = with_active(|state| {
+        MENU_TICK => {
+            with_active(|state| {
+                state.clock.ack();
                 if state
                     .leaving
                     .is_some_and(|at| at.elapsed().as_secs_f32() >= CLOSE_S)
                 {
                     state.leaving = None;
-                    return true;
+                    state.ticking = false;
+                    state.clock.stop();
+                    return;
                 }
                 let (moving, redraw) = advance(state);
                 present(state);
@@ -953,14 +955,9 @@ unsafe extern "system" fn menu_proc(
                 }
                 if !moving && state.leaving.is_none() {
                     state.ticking = false;
-                    return true;
+                    state.clock.stop();
                 }
-                false
-            })
-            .unwrap_or(true);
-            if stop {
-                unsafe { KillTimer(hwnd, MENU_TIMER) };
-            }
+            });
             0
         }
         WM_MOUSEMOVE => {
