@@ -850,15 +850,20 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
                     ))
                 }
             } else {
-                let raw = match broker::query(&job.query) {
-                    Ok(paths) => Ok(paths),
+                let raw = match broker::query_launcher(&job.query) {
+                    Ok(items) => Ok(items),
                     Err(error) if crate::pipe::process_elevated().unwrap_or(false) => local_index
                         .get_or_insert_with(broker::LocalIndex::new)
-                        .query(&job.query)
+                        .query_typed(&job.query)
                         .or(Err(error)),
                     Err(error) => Err(error),
                 };
-                raw.map(|paths| paths.into_iter().filter_map(launcher::from_path).collect())
+                raw.map(|items| {
+                    items
+                        .into_iter()
+                        .filter_map(|(path, directory)| launcher::from_path_kind(path, directory))
+                        .collect()
+                })
             };
             if updates
                 .send(Update::Results(job, start.elapsed(), response))
@@ -2374,6 +2379,7 @@ impl Ui {
         for update in self.incoming.try_iter() {
             match update {
                 Update::Apps(mut apps) => {
+                    apps.sort_by_cached_key(|item| fold(&item.name));
                     apps.shrink_to_fit();
                     self.apps.replace(apps);
                     self.apps_at.set(Some(Instant::now()));
@@ -2420,14 +2426,6 @@ impl Ui {
                         let apps = self.apps.borrow();
                         let actions = self.actions.borrow();
                         let bookmarks = self.bookmarks.borrow();
-                        let pool: Vec<&Candidate> = if self.mode.get() == Mode::Files {
-                            Vec::new()
-                        } else {
-                            apps.iter()
-                                .chain(actions.iter())
-                                .chain(bookmarks.iter())
-                                .collect()
-                        };
                         let learned = self.learned.borrow();
                         for saved in learned.targets_for(&job.query) {
                             let path = Path::new(&saved);
@@ -2442,12 +2440,19 @@ impl Ui {
                         }
                         drop(settings);
                         let usage = self.usage.borrow();
-                        launcher::ranked_with(
-                            &job.query,
-                            pool.into_iter().chain(&files),
-                            &learned,
-                            &usage,
-                        )
+                        if self.mode.get() == Mode::Files {
+                            launcher::ranked_with(&job.query, files.iter(), &learned, &usage)
+                        } else {
+                            launcher::ranked_with(
+                                &job.query,
+                                apps.iter()
+                                    .chain(actions.iter())
+                                    .chain(bookmarks.iter())
+                                    .chain(files.iter()),
+                                &learned,
+                                &usage,
+                            )
+                        }
                     };
                     let count = found.len();
                     self.found.replace(found);
@@ -2528,9 +2533,7 @@ impl Ui {
                         }
                         top = items.len();
                     }
-                    let mut sorted = apps.clone();
-                    sorted.sort_by_cached_key(|item| fold(&item.name));
-                    items.extend(sorted);
+                    items.extend(apps.iter().cloned());
                 } else {
                     items = self.found.borrow().clone();
                 }

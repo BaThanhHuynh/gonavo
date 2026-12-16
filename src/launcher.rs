@@ -297,8 +297,14 @@ pub fn recent(limit: usize) -> Vec<Candidate> {
 }
 
 pub fn from_path(path: PathBuf) -> Option<Candidate> {
+    path.file_name()?;
+    let directory = path.is_dir();
+    from_path_kind(path, directory)
+}
+
+pub fn from_path_kind(path: PathBuf, directory: bool) -> Option<Candidate> {
     let name = path.file_name()?.to_string_lossy().into_owned();
-    let kind = if path.is_dir() {
+    let kind = if directory {
         Kind::Directory
     } else {
         Kind::File
@@ -452,25 +458,24 @@ fn compact_alnum(folded: &str) -> String {
     folded.chars().filter(|ch| ch.is_alphanumeric()).collect()
 }
 
-fn action_keyword_exact_or_prefix(keywords: &str, needle: &str) -> bool {
-    if keywords.is_empty() || needle.len() < 2 {
-        return false;
+fn compact_alnum_eq(folded: &str, target: &str) -> bool {
+    if folded.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        folded == target
+    } else {
+        folded
+            .chars()
+            .filter(|ch| ch.is_alphanumeric())
+            .eq(target.chars())
     }
-    let folded = fold(keywords);
-    folded
-        .split_whitespace()
-        .any(|word| word == needle || (needle.len() >= 3 && word.starts_with(needle)))
 }
 
-fn extra_words_match(item: &Candidate, name: &str, normalized: &str) -> bool {
-    let extra = match item.kind {
-        Kind::Bookmark => fold(&item.detail),
-        _ if !item.keywords.is_empty() => fold(item.keywords),
-        _ => return false,
-    };
-    normalized
+fn folded_keyword_exact_or_prefix(folded_keywords: &str, needle: &str) -> bool {
+    if folded_keywords.is_empty() || needle.len() < 2 {
+        return false;
+    }
+    folded_keywords
         .split_whitespace()
-        .all(|word| extra.contains(word) || name.contains(word))
+        .any(|word| word == needle || (needle.len() >= 3 && word.starts_with(needle)))
 }
 
 pub fn ranked<'a>(query: &str, items: impl IntoIterator<Item = &'a Candidate>) -> Vec<Candidate> {
@@ -488,14 +493,12 @@ pub fn ranked_with<'a>(
     if normalized.is_empty() && parsed.extensions.is_empty() {
         return Vec::new();
     }
-    let tokens: Vec<&[u8]> = normalized
-        .split_whitespace()
-        .filter(|word| !word.is_empty())
-        .map(str::as_bytes)
-        .collect();
+    let words: Vec<&str> = normalized.split_whitespace().collect();
+    let tokens: Vec<&[u8]> = words.iter().map(|word| word.as_bytes()).collect();
     let is_single_word = !normalized.is_empty() && !normalized.contains(char::is_whitespace);
     let allow_fuzzy = is_single_word && tokens.len() == 1 && tokens[0].len() >= 2;
     let normalized_alnum = compact_alnum(&normalized);
+    let learned_query = learned.prepare(query);
     let mut matches: Vec<_> = items
         .into_iter()
         .filter_map(|item| {
@@ -505,7 +508,87 @@ pub fn ranked_with<'a>(
             {
                 return None;
             }
-            let boost = learned.boost(query, &item.target);
+            let can_initials = matches!(item.kind, Kind::Application | Kind::Action)
+                && is_single_word
+                && normalized.len() >= 2;
+            let mut initials_cache: Option<String> = None;
+            let mut keywords_cache: Option<String> = None;
+            let mut cached_boost: Option<u32> = None;
+            let (quality, fuzzy_rank) = if normalized.is_empty() {
+                (1u8, 0i32)
+            } else if name == normalized
+                || (item.kind == Kind::Action
+                    && !normalized_alnum.is_empty()
+                    && compact_alnum_eq(&name, &normalized_alnum))
+                || (item.kind == Kind::File && name_stem(&name) == normalized)
+            {
+                (0, 0)
+            } else if name.starts_with(&normalized)
+                || (can_initials
+                    && initials_cache
+                        .get_or_insert_with(|| initials(&name))
+                        .as_str()
+                        == normalized)
+                || (item.kind == Kind::Action
+                    && !item.keywords.is_empty()
+                    && normalized.len() >= 2
+                    && folded_keyword_exact_or_prefix(
+                        keywords_cache.get_or_insert_with(|| fold(item.keywords)),
+                        &normalized,
+                    ))
+            {
+                (1, 0)
+            } else if (can_initials
+                && initials_cache
+                    .get_or_insert_with(|| initials(&name))
+                    .starts_with(&normalized))
+                || (matches!(item.kind, Kind::Application | Kind::Action)
+                    && word_starts_with(&name, &normalized))
+                || (can_initials
+                    && initials_cache
+                        .get_or_insert_with(|| initials(&name))
+                        .contains(&normalized))
+            {
+                (2, 0)
+            } else if name.contains(&normalized) {
+                (3, 0)
+            } else if words.len() > 1 && words.iter().all(|word| name.contains(word)) {
+                (4, 0)
+            } else if (item.kind == Kind::Bookmark && {
+                let extra = fold(&item.detail);
+                words
+                    .iter()
+                    .all(|word| extra.contains(word) || name.contains(word))
+            }) || (!item.keywords.is_empty() && {
+                let extra = keywords_cache.get_or_insert_with(|| fold(item.keywords));
+                words
+                    .iter()
+                    .all(|word| extra.contains(word) || name.contains(word))
+            }) {
+                (5, 0)
+            } else if allow_fuzzy && let Some(score) = fuzzy::score_tokens(&tokens, name.as_bytes())
+            {
+                (6, -score)
+            } else if allow_fuzzy
+                && !item.keywords.is_empty()
+                && let Some(score) = fuzzy::score_tokens(
+                    &tokens,
+                    keywords_cache
+                        .get_or_insert_with(|| fold(item.keywords))
+                        .as_bytes(),
+                )
+            {
+                (7, -score)
+            } else {
+                let boost = learned_query.boost(&item.target);
+                if boost >= 100 {
+                    cached_boost = Some(boost);
+                    (8, 0)
+                } else {
+                    return None;
+                }
+            };
+            let boost = cached_boost.unwrap_or_else(|| learned_query.boost(&item.target));
             let app_usage = if item.kind == Kind::Application {
                 usage.score(item)
             } else {
@@ -514,57 +597,6 @@ pub fn ranked_with<'a>(
             let noise = match item.kind {
                 Kind::Application | Kind::Action | Kind::Web | Kind::Bookmark | Kind::Calc => 0,
                 Kind::File | Kind::Directory => path_noise(Path::new(&item.target)),
-            };
-            let app_initials = if matches!(item.kind, Kind::Application | Kind::Action)
-                && is_single_word
-                && normalized.len() >= 2
-            {
-                initials(&name)
-            } else {
-                String::new()
-            };
-            let (quality, fuzzy_rank) = if normalized.is_empty() {
-                (1u8, 0i32)
-            } else if name == normalized
-                || (item.kind == Kind::Action
-                    && !normalized_alnum.is_empty()
-                    && compact_alnum(&name) == normalized_alnum)
-                || (item.kind == Kind::File && name_stem(&name) == normalized)
-            {
-                (0, 0)
-            } else if (!app_initials.is_empty() && app_initials == normalized)
-                || name.starts_with(&normalized)
-                || (item.kind == Kind::Action
-                    && action_keyword_exact_or_prefix(item.keywords, &normalized))
-            {
-                (1, 0)
-            } else if (!app_initials.is_empty() && app_initials.starts_with(&normalized))
-                || (matches!(item.kind, Kind::Application | Kind::Action)
-                    && word_starts_with(&name, &normalized))
-                || (!app_initials.is_empty() && app_initials.contains(&normalized))
-            {
-                (2, 0)
-            } else if name.contains(&normalized) {
-                (3, 0)
-            } else if normalized
-                .split_whitespace()
-                .all(|word| name.contains(word))
-            {
-                (4, 0)
-            } else if extra_words_match(item, &name, &normalized) {
-                (5, 0)
-            } else if allow_fuzzy && let Some(score) = fuzzy::score_tokens(&tokens, name.as_bytes())
-            {
-                (6, -score)
-            } else if allow_fuzzy
-                && !item.keywords.is_empty()
-                && let Some(score) = fuzzy::score_tokens(&tokens, fold(item.keywords).as_bytes())
-            {
-                (7, -score)
-            } else if boost >= 100 {
-                (8, 0)
-            } else {
-                return None;
             };
             let learned_tier = if boost >= 100 {
                 0u8
@@ -870,5 +902,17 @@ mod tests {
 
         let web = item("Search", Kind::Web, "https://example.com");
         assert!(file_location(&web).is_none());
+    }
+
+    #[test]
+    fn from_path_kind_sets_kind_without_touching_disk() {
+        let dir = from_path_kind(PathBuf::from(r"Z:\__no_such_root__\folder_a"), true).unwrap();
+        assert_eq!(dir.name, "folder_a");
+        assert_eq!(dir.detail, r"Z:\__no_such_root__");
+        assert!(dir.kind == Kind::Directory);
+
+        let file = from_path_kind(PathBuf::from(r"Z:\__no_such_root__\doc.pdf"), false).unwrap();
+        assert_eq!(file.name, "doc.pdf");
+        assert!(file.kind == Kind::File);
     }
 }

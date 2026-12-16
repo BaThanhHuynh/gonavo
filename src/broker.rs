@@ -9,6 +9,7 @@ use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
 use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact, SetProcessWorkingSetSizeEx};
@@ -156,38 +157,45 @@ impl Found {
         response: &mut Vec<u8>,
         journal: &mut Duration,
         access: &mut Duration,
-        roots: &mut Vec<Root>,
+        roots: &mut Vec<Mutex<Option<Root>>>,
     ) {
         response.extend_from_slice(&self.response);
         *journal += self.journal;
         *access += self.access;
-        roots.extend(self.root);
+        roots.push(Mutex::new(self.root));
     }
 }
 
-fn each_drive<T: Send>(drives: &mut [Drive], work: impl Fn(&mut Drive) -> T + Sync) -> Vec<T> {
+fn each_drive_indexed<T: Send>(
+    drives: &mut [Drive],
+    work: impl Fn(usize, &mut Drive) -> T + Sync,
+) -> Vec<T> {
     let Some((first, rest)) = drives.split_first_mut() else {
         return Vec::new();
     };
     if rest.is_empty() {
-        return vec![work(first)];
+        return vec![work(0, first)];
     }
-    let work = &work;
-    std::thread::scope(|scope| {
-        let others: Vec<_> = rest
-            .iter_mut()
-            .map(|drive| scope.spawn(move || work(drive)))
-            .collect();
-        let mut out = vec![work(first)];
-        for other in others {
-            out.push(
-                other
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-            );
+    let count = drives.len();
+    let inputs: Vec<Mutex<Option<&mut Drive>>> = drives
+        .iter_mut()
+        .map(|drive| Mutex::new(Some(drive)))
+        .collect();
+    let outputs: Vec<Mutex<Option<T>>> = (0..count).map(|_| Mutex::new(None)).collect();
+    crate::pool::run_drives(count, |idx| {
+        if let Some(drive) = inputs[idx].lock().unwrap().take() {
+            let value = work(idx, drive);
+            *outputs[idx].lock().unwrap() = Some(value);
         }
-        out
-    })
+    });
+    outputs
+        .into_iter()
+        .map(|slot| slot.into_inner().unwrap().unwrap())
+        .collect()
+}
+
+fn each_drive<T: Send>(drives: &mut [Drive], work: impl Fn(&mut Drive) -> T + Sync) -> Vec<T> {
+    each_drive_indexed(drives, |_, drive| work(drive))
 }
 
 impl Drive {
@@ -196,8 +204,7 @@ impl Drive {
     }
 }
 
-pub fn fixed_drives() -> u32 {
-    let mask = unsafe { GetLogicalDrives() };
+fn fixed_drives_from_raw(mask: u32) -> u32 {
     (0..26u8)
         .filter(|index| mask & (1 << index) != 0)
         .filter(|index| {
@@ -210,6 +217,38 @@ pub fn fixed_drives() -> u32 {
             (unsafe { GetDriveTypeW(root.as_ptr()) }) == DRIVE_FIXED
         })
         .fold(0, |mask, index| mask | (1 << index))
+}
+
+pub fn fixed_drives() -> u32 {
+    fixed_drives_from_raw(unsafe { GetLogicalDrives() })
+}
+
+struct DriveWatcher {
+    raw_mask: u32,
+    fixed_mask: u32,
+    checked_at: Instant,
+}
+
+impl DriveWatcher {
+    fn new() -> Self {
+        let raw_mask = unsafe { GetLogicalDrives() };
+        let fixed_mask = fixed_drives_from_raw(raw_mask);
+        Self {
+            raw_mask,
+            fixed_mask,
+            checked_at: Instant::now(),
+        }
+    }
+
+    fn current(&mut self) -> u32 {
+        let raw = unsafe { GetLogicalDrives() };
+        if raw != self.raw_mask || self.checked_at.elapsed() >= Duration::from_secs(5) {
+            self.raw_mask = raw;
+            self.fixed_mask = fixed_drives_from_raw(raw);
+            self.checked_at = Instant::now();
+        }
+        self.fixed_mask
+    }
 }
 
 fn sync_drives(drives: &mut Vec<Drive>, mask: u32, log: bool) {
@@ -251,7 +290,8 @@ pub fn serve(log: bool) -> io::Result<()> {
     prefer_performance();
     let endpoint = Endpoint::new();
     let mut server = endpoint.listen()?;
-    let mut mask = fixed_drives();
+    let mut watcher = DriveWatcher::new();
+    let mut mask = watcher.fixed_mask;
     let mut drives = Vec::new();
     sync_drives(&mut drives, mask, log);
     let mut trace = std::env::var_os("GONAVO_BROKER_TIMING_FILE")
@@ -268,7 +308,7 @@ pub fn serve(log: bool) -> io::Result<()> {
                 return Err(invalid_request());
             }
             drop(endpoint.impersonate(pipe)?);
-            let current = fixed_drives();
+            let current = watcher.current();
             if current != mask {
                 mask = current;
                 sync_drives(&mut drives, mask, log);
@@ -374,11 +414,12 @@ pub fn serve(log: bool) -> io::Result<()> {
                     {
                         return Ok(found);
                     }
-                    let _identity = endpoint.impersonate(client)?;
-                    let Ok(mut root) = Root::open(&drive.volume.key) else {
-                        return Ok(found);
-                    };
+                    let mut opened_root: Option<Root> = None;
                     if let Some(scope_id) = under {
+                        let _identity = endpoint.impersonate(client)?;
+                        let Ok(mut root) = Root::open(&drive.volume.key) else {
+                            return Ok(found);
+                        };
                         let visible_scope = catalog
                             .slot_of_id(scope_id)
                             .and_then(|slot| catalog.path_components(slot))
@@ -387,6 +428,7 @@ pub fn serve(log: bool) -> io::Result<()> {
                             found.root = Some(root);
                             return Ok(found);
                         }
+                        opened_root = Some(root);
                     }
                     let drive_filter =
                         drive_query_filter(drive.letter, index, catalog, &parsed, under);
@@ -401,6 +443,15 @@ pub fn serve(log: bool) -> io::Result<()> {
                         &drive_filter,
                         folder_sizes.as_ref(),
                     );
+                    if slots.is_empty() {
+                        found.root = opened_root;
+                        return Ok(found);
+                    }
+                    let _identity = endpoint.impersonate(client)?;
+                    let Some(mut root) = opened_root.or_else(|| Root::open(&drive.volume.key).ok())
+                    else {
+                        return Ok(found);
+                    };
                     if folder_sizes.is_none()
                         && display_wants_folder_sizes
                         && slots.iter().any(|&slot| {
@@ -458,70 +509,75 @@ pub fn serve(log: bool) -> io::Result<()> {
                     found.root = Some(root);
                     Ok(found)
                 });
-                let mut roots = Vec::new();
+                let mut roots = Vec::with_capacity(drives.len());
                 for found in ranked {
                     found?.collect(&mut response, &mut journal, &mut access_time, &mut roots);
                 }
                 if response.is_empty() && Instant::now() < deadline && parsed.allows_fuzzy() {
-                    let fuzzy = each_drive(&mut drives, |drive| -> io::Result<Found> {
-                        if target_letter.is_some_and(|letter| drive.letter != letter)
-                            || drive_excluded(drive.letter)
-                        {
-                            return Ok(Found::new(Duration::ZERO));
-                        }
-                        let mut found = Found::new(Duration::ZERO);
-                        if Instant::now() >= deadline {
-                            return Ok(found);
-                        }
-                        let Some((catalog, index)) = drive.state.as_ref() else {
-                            return Ok(found);
-                        };
-                        let under = match &parsed.scope {
-                            None => None,
-                            Some((_, parts)) => match index.directory_scope(catalog, parts) {
-                                Scope::All => None,
-                                Scope::Under(id) => Some(id),
-                                Scope::Missing => return Ok(found),
-                            },
-                        };
-                        let drive_filter =
-                            drive_query_filter(drive.letter, index, catalog, &parsed, under);
-                        let slots = index.fuzzy_ids_query_filtered(
-                            catalog,
-                            parsed.query,
-                            fuzzy_budget(parsed.limit),
-                            &drive_filter,
-                        );
-                        if slots.is_empty() {
-                            return Ok(found);
-                        }
-                        let _identity = endpoint.impersonate(client)?;
-                        if let Ok(mut root) = Root::open(&drive.volume.key) {
-                            let has_dirs = display_wants_folder_sizes
-                                && slots.iter().any(|&slot| {
-                                    catalog
-                                        .entry_meta(slot)
-                                        .is_some_and(|(directory, _, _)| directory)
-                                });
-                            let folder_sizes = has_dirs
-                                .then(|| catalog.folder_sizes(under, &drive_filter.exclude));
-                            visible_v2_response(
-                                &mut root,
+                    let fuzzy =
+                        each_drive_indexed(&mut drives, |idx, drive| -> io::Result<Found> {
+                            if target_letter.is_some_and(|letter| drive.letter != letter)
+                                || drive_excluded(drive.letter)
+                            {
+                                return Ok(Found::new(Duration::ZERO));
+                            }
+                            let mut found = Found::new(Duration::ZERO);
+                            if Instant::now() >= deadline {
+                                return Ok(found);
+                            }
+                            let Some((catalog, index)) = drive.state.as_ref() else {
+                                return Ok(found);
+                            };
+                            let under = match &parsed.scope {
+                                None => None,
+                                Some((_, parts)) => match index.directory_scope(catalog, parts) {
+                                    Scope::All => None,
+                                    Scope::Under(id) => Some(id),
+                                    Scope::Missing => return Ok(found),
+                                },
+                            };
+                            let drive_filter =
+                                drive_query_filter(drive.letter, index, catalog, &parsed, under);
+                            let slots = index.fuzzy_ids_query_filtered(
                                 catalog,
-                                &slots,
-                                folder_sizes.as_ref(),
-                                &format!("{}\\", drive.name()),
-                                deadline,
-                                parsed.limit,
-                                drive_budget,
-                                measure,
-                                &mut found.access,
-                                &mut found.response,
+                                parsed.query,
+                                fuzzy_budget(parsed.limit),
+                                &drive_filter,
                             );
-                            found.root = Some(root);
-                        }
-                        Ok(found)
-                    });
+                            if slots.is_empty() {
+                                return Ok(found);
+                            }
+                            let _identity = endpoint.impersonate(client)?;
+                            let existing =
+                                roots.get(idx).and_then(|slot| slot.lock().unwrap().take());
+                            if let Some(mut root) =
+                                existing.or_else(|| Root::open(&drive.volume.key).ok())
+                            {
+                                let has_dirs = display_wants_folder_sizes
+                                    && slots.iter().any(|&slot| {
+                                        catalog
+                                            .entry_meta(slot)
+                                            .is_some_and(|(directory, _, _)| directory)
+                                    });
+                                let folder_sizes = has_dirs
+                                    .then(|| catalog.folder_sizes(under, &drive_filter.exclude));
+                                visible_v2_response(
+                                    &mut root,
+                                    catalog,
+                                    &slots,
+                                    folder_sizes.as_ref(),
+                                    &format!("{}\\", drive.name()),
+                                    deadline,
+                                    parsed.limit,
+                                    drive_budget,
+                                    measure,
+                                    &mut found.access,
+                                    &mut found.response,
+                                );
+                                found.root = Some(root);
+                            }
+                            Ok(found)
+                        });
                     for found in fuzzy {
                         found?.collect(&mut response, &mut journal, &mut access_time, &mut roots);
                     }
@@ -588,44 +644,49 @@ pub fn serve(log: bool) -> io::Result<()> {
                     }
                     Ok(found)
                 });
-                let mut roots = Vec::new();
+                let mut roots = Vec::with_capacity(drives.len());
                 for found in ranked {
                     found?.collect(&mut response, &mut journal, &mut access_time, &mut roots);
                 }
                 if response.is_empty() && Instant::now() < deadline {
-                    let fuzzy = each_drive(&mut drives, |drive| -> io::Result<Found> {
-                        if target_letter.is_some_and(|letter| drive.letter != letter) {
-                            return Ok(Found::new(Duration::ZERO));
-                        }
-                        let mut found = Found::new(Duration::ZERO);
-                        if Instant::now() >= deadline {
-                            return Ok(found);
-                        }
-                        let Some((catalog, index)) = drive.state.as_ref() else {
-                            return Ok(found);
-                        };
-                        let slots = cli_slots(index, catalog, &parsed, true);
-                        if slots.is_empty() {
-                            return Ok(found);
-                        }
-                        let _identity = endpoint.impersonate(client)?;
-                        if let Ok(mut root) = Root::open(&drive.volume.key) {
-                            visible_response_limit(
-                                &mut root,
-                                catalog,
-                                &slots,
-                                &format!("{}\\", drive.name()),
-                                deadline,
-                                parsed.limit,
-                                drive_budget,
-                                measure,
-                                &mut found.access,
-                                &mut found.response,
-                            );
-                            found.root = Some(root);
-                        }
-                        Ok(found)
-                    });
+                    let fuzzy =
+                        each_drive_indexed(&mut drives, |idx, drive| -> io::Result<Found> {
+                            if target_letter.is_some_and(|letter| drive.letter != letter) {
+                                return Ok(Found::new(Duration::ZERO));
+                            }
+                            let mut found = Found::new(Duration::ZERO);
+                            if Instant::now() >= deadline {
+                                return Ok(found);
+                            }
+                            let Some((catalog, index)) = drive.state.as_ref() else {
+                                return Ok(found);
+                            };
+                            let slots = cli_slots(index, catalog, &parsed, true);
+                            if slots.is_empty() {
+                                return Ok(found);
+                            }
+                            let _identity = endpoint.impersonate(client)?;
+                            let existing =
+                                roots.get(idx).and_then(|slot| slot.lock().unwrap().take());
+                            if let Some(mut root) =
+                                existing.or_else(|| Root::open(&drive.volume.key).ok())
+                            {
+                                visible_response_limit(
+                                    &mut root,
+                                    catalog,
+                                    &slots,
+                                    &format!("{}\\", drive.name()),
+                                    deadline,
+                                    parsed.limit,
+                                    drive_budget,
+                                    measure,
+                                    &mut found.access,
+                                    &mut found.response,
+                                );
+                                found.root = Some(root);
+                            }
+                            Ok(found)
+                        });
                     for found in fuzzy {
                         found?.collect(&mut response, &mut journal, &mut access_time, &mut roots);
                     }
@@ -660,12 +721,16 @@ pub fn serve(log: bool) -> io::Result<()> {
                 let Some((catalog, index)) = drive.state.as_ref() else {
                     return Ok(found);
                 };
+                let slots = index.ranked_ids(catalog, query, RESULT_LIMIT * 6);
+                if slots.is_empty() {
+                    return Ok(found);
+                }
                 let _identity = endpoint.impersonate(client)?;
                 if let Ok(mut root) = Root::open(&drive.volume.key) {
                     visible_response(
                         &mut root,
                         catalog,
-                        &index.ranked_ids(catalog, query, RESULT_LIMIT * 6),
+                        &slots,
                         &format!("{}\\", drive.name()),
                         deadline,
                         drive_budget,
@@ -677,12 +742,12 @@ pub fn serve(log: bool) -> io::Result<()> {
                 }
                 Ok(found)
             });
-            let mut roots = Vec::new();
+            let mut roots = Vec::with_capacity(drives.len());
             for found in ranked {
                 found?.collect(&mut response, &mut journal, &mut access_time, &mut roots);
             }
             if response.is_empty() && Instant::now() < deadline {
-                let fuzzy = each_drive(&mut drives, |drive| -> io::Result<Found> {
+                let fuzzy = each_drive_indexed(&mut drives, |idx, drive| -> io::Result<Found> {
                     let mut found = Found::new(Duration::ZERO);
                     if Instant::now() >= deadline {
                         return Ok(found);
@@ -695,7 +760,9 @@ pub fn serve(log: bool) -> io::Result<()> {
                         return Ok(found);
                     }
                     let _identity = endpoint.impersonate(client)?;
-                    if let Ok(mut root) = Root::open(&drive.volume.key) {
+                    let existing = roots.get(idx).and_then(|slot| slot.lock().unwrap().take());
+                    if let Some(mut root) = existing.or_else(|| Root::open(&drive.volume.key).ok())
+                    {
                         visible_response(
                             &mut root,
                             catalog,
@@ -821,6 +888,10 @@ fn visible_response_limit(
     let mut returned = 0;
     let prefix_utf16: Vec<u16> = prefix.encode_utf16().collect();
     let mut path: Vec<u16> = Vec::with_capacity(260);
+    let est = limit.min(slots.len()).min(64).saturating_mul(128);
+    if response.capacity() < response.len() + est {
+        response.reserve(est);
+    }
     for &slot in slots {
         if Instant::now() >= deadline {
             break;
@@ -844,9 +915,11 @@ fn visible_response_limit(
             }
             path.extend_from_slice(&component.name);
         }
-        if response.len() + 4 + path.len() * 2 > byte_limit {
+        let needed = 4 + path.len() * 2;
+        if response.len() + needed > byte_limit {
             break;
         }
+        response.reserve(needed);
         response.extend_from_slice(&(path.len() as u32).to_le_bytes());
         for &unit in &path {
             response.extend_from_slice(&unit.to_le_bytes());
@@ -876,6 +949,10 @@ fn visible_v2_response(
     let has_mft_meta = catalog.has_mft_meta();
     let prefix_utf16: Vec<u16> = prefix.encode_utf16().collect();
     let mut path: Vec<u16> = Vec::with_capacity(260);
+    let est = limit.min(slots.len()).min(64).saturating_mul(144);
+    if response.capacity() < response.len() + est {
+        response.reserve(est);
+    }
     for &slot in slots {
         if Instant::now() >= deadline {
             break;
@@ -902,7 +979,8 @@ fn visible_v2_response(
             }
             path.extend_from_slice(&component.name);
         }
-        if response.len() + 17 + path.len() * 2 > byte_limit {
+        let needed = 17 + path.len() * 2;
+        if response.len() + needed > byte_limit {
             break;
         }
         let (has_size, size) = if directory {
@@ -916,6 +994,7 @@ fn visible_v2_response(
             (false, 0)
         };
         let flags = u8::from(directory) | if has_size { HIT_FLAG_SIZE } else { 0 };
+        response.reserve(needed);
         response.push(flags);
         response.extend_from_slice(&modified.to_le_bytes());
         response.extend_from_slice(&size.to_le_bytes());
@@ -962,6 +1041,33 @@ pub fn query(query: &str) -> io::Result<Vec<PathBuf>> {
     let response = read_frame(&mut pipe, RESPONSE_LIMIT)?;
     write_frame(&mut pipe, &[])?;
     decode_paths(&response)
+}
+
+pub fn query_launcher(query: &str) -> io::Result<Vec<(PathBuf, bool)>> {
+    if !valid_query(query) {
+        return Err(invalid_request());
+    }
+    let req = CliQuery {
+        query,
+        limit: RESULT_LIMIT,
+        kind: EntryKind::Any,
+        scope: None,
+        exclude: &[],
+        exact: false,
+        no_nested: false,
+        max_depth: None,
+        min_size: None,
+        max_size: None,
+        modified_after: None,
+        modified_before: None,
+        sort: SortBy::Name,
+        reverse: false,
+        want_meta: false,
+    };
+    Ok(query_cli(&req)?
+        .into_iter()
+        .map(|hit| (hit.path, hit.folder))
+        .collect())
 }
 
 pub fn query_cli(req: &CliQuery<'_>) -> io::Result<Vec<CliHit>> {
@@ -1401,6 +1507,7 @@ fn parse_scope(text: &str) -> Option<(u8, Vec<&str>)> {
 
 #[derive(Default)]
 pub struct LocalIndex {
+    watcher: Option<DriveWatcher>,
     mask: u32,
     drives: Vec<Drive>,
 }
@@ -1410,11 +1517,31 @@ impl LocalIndex {
         Self::default()
     }
 
+    fn current_drives(&mut self) -> u32 {
+        match self.watcher.as_mut() {
+            Some(watcher) => watcher.current(),
+            None => {
+                let watcher = DriveWatcher::new();
+                let mask = watcher.fixed_mask;
+                self.watcher = Some(watcher);
+                mask
+            }
+        }
+    }
+
     pub fn query(&mut self, query: &str) -> io::Result<Vec<PathBuf>> {
+        Ok(self
+            .query_typed(query)?
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect())
+    }
+
+    pub fn query_typed(&mut self, query: &str) -> io::Result<Vec<(PathBuf, bool)>> {
         if !valid_query(query) {
             return Err(invalid_request());
         }
-        let current = fixed_drives();
+        let current = self.current_drives();
         if current != self.mask || self.drives.is_empty() {
             self.mask = current;
             sync_drives(&mut self.drives, self.mask, false);
@@ -1425,7 +1552,7 @@ impl LocalIndex {
                 "No accessible NTFS drives",
             ));
         }
-        let mut paths = Vec::new();
+        let mut items = Vec::new();
         for drive in self.drives.iter_mut() {
             if refresh(drive).is_err() {
                 continue;
@@ -1434,32 +1561,34 @@ impl LocalIndex {
                 continue;
             };
             let prefix = format!("{}\\", drive.name());
-            append_local_paths(
+            append_local_typed(
                 catalog,
                 &index.ranked_ids(catalog, query, RESULT_LIMIT * 2),
                 &prefix,
-                &mut paths,
+                RESULT_LIMIT,
+                &mut items,
             );
         }
-        if paths.is_empty() {
+        if items.is_empty() {
             for drive in self.drives.iter() {
                 let Some((catalog, index)) = drive.state.as_ref() else {
                     continue;
                 };
                 let prefix = format!("{}\\", drive.name());
-                append_local_paths(
+                append_local_typed(
                     catalog,
                     &index.fuzzy_ids(catalog, query, RESULT_LIMIT * 2),
                     &prefix,
-                    &mut paths,
+                    RESULT_LIMIT,
+                    &mut items,
                 );
             }
         }
-        Ok(paths)
+        Ok(items)
     }
 
     pub fn content_candidates(&mut self, extensions: &[String]) -> io::Result<Vec<PathBuf>> {
-        let current = fixed_drives();
+        let current = self.current_drives();
         if current != self.mask || self.drives.is_empty() {
             self.mask = current;
             sync_drives(&mut self.drives, self.mask, false);
@@ -1488,13 +1617,37 @@ impl LocalIndex {
     }
 }
 
-fn append_local_paths(
+fn append_local_typed(
     catalog: &Catalog,
     slots: &[crate::catalog::Slot],
     prefix: &str,
-    out: &mut Vec<PathBuf>,
+    limit: usize,
+    out: &mut Vec<(PathBuf, bool)>,
 ) {
-    append_local_paths_limit(catalog, slots, prefix, RESULT_LIMIT, out);
+    let mut returned = 0;
+    let prefix_utf16: Vec<u16> = prefix.encode_utf16().collect();
+    let mut path: Vec<u16> = Vec::with_capacity(260);
+    for &slot in slots {
+        let Some((directory, _, _)) = catalog.entry_meta(slot) else {
+            continue;
+        };
+        let Some(components) = catalog.path_components(slot) else {
+            continue;
+        };
+        path.clear();
+        path.extend_from_slice(&prefix_utf16);
+        for (position, component) in components.iter().enumerate() {
+            if position > 0 {
+                path.push(u16::from(b'\\'));
+            }
+            path.extend_from_slice(&component.name);
+        }
+        out.push((PathBuf::from(OsString::from_wide(&path)), directory));
+        returned += 1;
+        if returned == limit {
+            break;
+        }
+    }
 }
 
 fn append_local_paths_limit(
@@ -1505,11 +1658,14 @@ fn append_local_paths_limit(
     out: &mut Vec<PathBuf>,
 ) {
     let mut returned = 0;
+    let prefix_utf16: Vec<u16> = prefix.encode_utf16().collect();
+    let mut path: Vec<u16> = Vec::with_capacity(260);
     for &slot in slots {
         let Some(components) = catalog.path_components(slot) else {
             continue;
         };
-        let mut path: Vec<u16> = prefix.encode_utf16().collect();
+        path.clear();
+        path.extend_from_slice(&prefix_utf16);
         for (position, component) in components.iter().enumerate() {
             if position > 0 {
                 path.push(u16::from(b'\\'));
@@ -1530,6 +1686,7 @@ fn decode_paths(response: &[u8]) -> io::Result<Vec<PathBuf>> {
 
 fn decode_paths_limit(mut response: &[u8], max_paths: usize) -> io::Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
+    let mut name = Vec::with_capacity(260);
     while !response.is_empty() {
         let (header, rest) = response.split_at_checked(4).ok_or_else(invalid_request)?;
         let length = u32::from_le_bytes(header.try_into().unwrap()) as usize;
@@ -1539,12 +1696,13 @@ fn decode_paths_limit(mut response: &[u8], max_paths: usize) -> io::Result<Vec<P
         let (raw, rest) = rest
             .split_at_checked(length * 2)
             .ok_or_else(invalid_request)?;
-        let name = raw
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&unit| u16::from_le_bytes(unit))
-            .collect::<Vec<_>>();
+        name.clear();
+        name.extend(
+            raw.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&unit| u16::from_le_bytes(unit)),
+        );
         if name.contains(&0) {
             return Err(invalid_request());
         }
@@ -1556,6 +1714,7 @@ fn decode_paths_limit(mut response: &[u8], max_paths: usize) -> io::Result<Vec<P
 
 fn decode_cli_hits(mut response: &[u8], max_paths: usize) -> io::Result<Vec<CliHit>> {
     let mut hits = Vec::new();
+    let mut name = Vec::with_capacity(260);
     while !response.is_empty() {
         let (header, rest) = response.split_at_checked(17).ok_or_else(invalid_request)?;
         let flags = header[0];
@@ -1571,12 +1730,13 @@ fn decode_cli_hits(mut response: &[u8], max_paths: usize) -> io::Result<Vec<CliH
         let (raw, rest) = rest
             .split_at_checked(length * 2)
             .ok_or_else(invalid_request)?;
-        let name = raw
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&unit| u16::from_le_bytes(unit))
-            .collect::<Vec<_>>();
+        name.clear();
+        name.extend(
+            raw.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&unit| u16::from_le_bytes(unit)),
+        );
         if name.contains(&0) {
             return Err(invalid_request());
         }

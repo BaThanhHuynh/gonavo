@@ -6,7 +6,8 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 #[derive(Default)]
@@ -165,7 +166,7 @@ const FREE: u64 = 0;
 const DELTA_LIMIT: usize = 32_768;
 const MARK: usize = 64;
 const JUMP_BYTES: usize = 2048;
-const PARALLEL_BYTES: usize = 4 << 20;
+const FUZZY_PARALLEL_BYTES: usize = 2 << 20;
 const MAX_WORKERS: usize = 4;
 const GRAM_BITS: usize = 1024;
 const GRAM_WORDS: usize = GRAM_BITS / 64;
@@ -192,6 +193,7 @@ pub struct Catalog {
     marks: Vec<u32>,
     grams: Vec<u64>,
     lengths: Vec<u8>,
+    chars: Vec<u64>,
     settled: bool,
     stale: bool,
 }
@@ -219,46 +221,140 @@ fn gram_bit(first: u8, second: u8) -> usize {
         >> (32 - GRAM_BITS.trailing_zeros())) as usize
 }
 
-fn block_grams(text: &[u8], marks: &[u32]) -> Vec<u64> {
-    let blocks = marks.len();
-    let mut grams = vec![0u64; blocks * GRAM_WORDS];
-    for (block, &mark) in marks.iter().enumerate() {
-        let start = mark as usize;
-        let end = marks
-            .get(block + 1)
-            .map_or(text.len(), |&next| next as usize);
-        let mut words = [0u64; GRAM_WORDS];
-        for pair in text[start..end].windows(2) {
-            if pair[0] != 0 && pair[1] != 0 {
-                let bit = gram_bit(pair[0], pair[1]);
-                words[bit / 64] |= 1 << (bit % 64);
-            }
-        }
-        for (word, bits) in words.into_iter().enumerate() {
-            grams[word * blocks + block] = bits;
-        }
-    }
-    grams
+#[inline]
+fn char_bit(b: u8) -> u64 {
+    let idx = match b {
+        b'a'..=b'z' => (b - b'a') as u32,
+        b'0'..=b'9' => 26 + (b - b'0') as u32,
+        b'.' => 36,
+        b'_' => 37,
+        b'-' => 38,
+        b' ' => 39,
+        b'/' => 40,
+        b'(' => 41,
+        b')' => 42,
+        b'[' => 43,
+        b']' => 44,
+        b'+' => 45,
+        b'~' => 46,
+        b'@' => 47,
+        b'$' => 48,
+        b'#' => 49,
+        b'&' => 50,
+        b',' => 51,
+        b'\'' => 52,
+        b'=' => 53,
+        _ => 54 + u32::from(b % 10),
+    };
+    1u64 << idx
 }
 
-fn block_lengths(text: &[u8], marks: &[u32]) -> Vec<u8> {
-    marks
-        .iter()
-        .enumerate()
-        .map(|(block, &mark)| {
+fn char_mask(parts: &[&[u8]]) -> u64 {
+    let mut mask = 0u64;
+    for part in parts {
+        for &b in *part {
+            mask |= char_bit(b);
+        }
+    }
+    mask
+}
+
+fn block_summaries(text: &[u8], marks: &[u32]) -> (Vec<u64>, Vec<u8>, Vec<u64>) {
+    let blocks = marks.len();
+    if blocks == 0 {
+        return (Vec::new(), Vec::new(), Vec::new());
+    }
+    let summarize_range = |lo: usize, hi: usize| -> (Vec<[u64; GRAM_WORDS]>, Vec<u8>, Vec<u64>) {
+        let count = hi - lo;
+        let mut local_grams = Vec::with_capacity(count);
+        let mut local_lengths = Vec::with_capacity(count);
+        let mut local_chars = Vec::with_capacity(count);
+        for block in lo..hi {
+            let start = marks[block] as usize;
             let end = marks
                 .get(block + 1)
                 .map_or(text.len(), |&next| next as usize);
+            let slice = &text[start..end];
+            let mut words = [0u64; GRAM_WORDS];
+            let mut cmask = 0u64;
             let mut least = usize::from(u8::MAX);
-            let mut start = mark as usize;
-            while start < end {
-                let stop = start + memchr::memchr(0, &text[start..end]).unwrap_or(end - start);
-                least = least.min(stop - start);
-                start = stop + 1;
+            let mut row_len = 0usize;
+            let mut prev = 0u8;
+            for &b in slice {
+                if b == 0 {
+                    least = least.min(row_len);
+                    row_len = 0;
+                    prev = 0;
+                } else {
+                    cmask |= char_bit(b);
+                    if prev != 0 {
+                        let bit = gram_bit(prev, b);
+                        words[bit / 64] |= 1u64 << (bit % 64);
+                    }
+                    prev = b;
+                    row_len += 1;
+                }
             }
-            least as u8
-        })
-        .collect()
+            if row_len > 0 {
+                least = least.min(row_len);
+            }
+            local_grams.push(words);
+            local_lengths.push(least as u8);
+            local_chars.push(cmask);
+        }
+        (local_grams, local_lengths, local_chars)
+    };
+
+    let mut grams = vec![0u64; blocks * GRAM_WORDS];
+    let mut lengths = vec![0u8; blocks];
+    let mut chars = vec![0u64; blocks];
+
+    let workers = if blocks >= 512 {
+        std::thread::available_parallelism()
+            .map_or(1, |count| count.get())
+            .clamp(1, MAX_WORKERS)
+    } else {
+        1
+    };
+
+    if workers <= 1 {
+        let (local_grams, local_lengths, local_chars) = summarize_range(0, blocks);
+        lengths.copy_from_slice(&local_lengths);
+        chars.copy_from_slice(&local_chars);
+        for (block, words) in local_grams.into_iter().enumerate() {
+            for (word, bits) in words.into_iter().enumerate() {
+                grams[word * blocks + block] = bits;
+            }
+        }
+    } else {
+        type SummaryChunk = (usize, Vec<[u64; GRAM_WORDS]>, Vec<u8>, Vec<u64>);
+        let chunk = blocks.div_ceil(workers);
+        let slots: Vec<Mutex<Option<SummaryChunk>>> =
+            (0..workers).map(|_| Mutex::new(None)).collect();
+        crate::pool::run_scan(workers, |w| {
+            let lo = w * chunk;
+            let hi = (lo + chunk).min(blocks);
+            if lo < hi {
+                let (g, l, c) = summarize_range(lo, hi);
+                *slots[w].lock().unwrap() = Some((lo, g, l, c));
+            }
+        });
+        for slot in slots {
+            if let Some((lo, local_grams, local_lengths, local_chars)) = slot.into_inner().unwrap()
+            {
+                let hi = lo + local_lengths.len();
+                lengths[lo..hi].copy_from_slice(&local_lengths);
+                chars[lo..hi].copy_from_slice(&local_chars);
+                for (offset, words) in local_grams.into_iter().enumerate() {
+                    let block = lo + offset;
+                    for (word, bits) in words.into_iter().enumerate() {
+                        grams[word * blocks + block] = bits;
+                    }
+                }
+            }
+        }
+    }
+    (grams, lengths, chars)
 }
 
 fn by_length(pieces: Vec<(u8, Segment)>) -> Vec<(u8, Segment)> {
@@ -803,6 +899,7 @@ impl Catalog {
             marks: Vec::new(),
             grams: Vec::new(),
             lengths: Vec::new(),
+            chars: Vec::new(),
             settled: false,
             stale: true,
         }
@@ -1673,7 +1770,7 @@ impl Catalog {
             Vec::new()
         };
         let solo = Solo::enter();
-        let workers = if solo.0 && self.entries.len() >= 250_000 && num_dirs <= 16_384 {
+        let workers = if solo.0 && self.entries.len() >= 250_000 && num_dirs <= 131_072 {
             std::thread::available_parallelism()
                 .map_or(1, |count| count.get())
                 .clamp(1, MAX_WORKERS)
@@ -1787,33 +1884,35 @@ impl Catalog {
                     out[p_d as usize] = out[p_d as usize].saturating_add(size);
                 }
             };
-            let mut main_bytes = vec![0u64; num_dirs];
-            let partials: Vec<Vec<u64>> = std::thread::scope(|scope| {
-                let handles: Vec<_> = (1..workers)
-                    .filter_map(|w| {
-                        let start = w * chunk;
-                        let end = (start + chunk).min(total_len);
-                        (start < end).then(|| {
-                            scope.spawn(move || {
-                                let mut local = vec![0u64; num_dirs];
-                                accumulate(start..end, &mut local);
-                                local
-                            })
-                        })
-                    })
-                    .collect();
-                accumulate(0..chunk.min(total_len), &mut main_bytes);
-                handles
-                    .into_iter()
-                    .map(|h| h.join().unwrap_or_default())
-                    .collect()
+            let slots_count = (0..workers).filter(|&w| w * chunk < total_len).count();
+            let partials: Vec<Mutex<Option<Vec<u64>>>> =
+                (0..slots_count).map(|_| Mutex::new(None)).collect();
+            crate::pool::run_scan(slots_count, |w| {
+                let start = w * chunk;
+                let end = (start + chunk).min(total_len);
+                if start >= end {
+                    return;
+                }
+                let mut local = vec![0u64; num_dirs];
+                accumulate(start..end, &mut local);
+                *partials[w].lock().unwrap() = Some(local);
             });
-            for partial in partials {
-                for (dst, src) in main_bytes.iter_mut().zip(partial) {
-                    *dst = dst.saturating_add(src);
+            let mut merged = Vec::new();
+            for slot in partials {
+                if let Some(local) = slot.into_inner().unwrap() {
+                    if merged.is_empty() {
+                        merged = local;
+                    } else {
+                        for (dst, &src) in merged.iter_mut().zip(&local) {
+                            *dst = dst.saturating_add(src);
+                        }
+                    }
                 }
             }
-            main_bytes
+            if merged.is_empty() {
+                merged = vec![0u64; num_dirs];
+            }
+            merged
         };
         drop(dir_by_rec);
         drop(multi_rec);
@@ -2321,6 +2420,7 @@ impl Catalog {
     }
 
     fn relayout(&mut self, keep: Option<Vec<bool>>) {
+        #[derive(Clone, Copy)]
         struct Row {
             prefix: u64,
             start: u32,
@@ -2337,6 +2437,24 @@ impl Catalog {
                 (key, key)
             }
         }
+        fn partition_at<T>(slice: &mut [T], mut less: impl FnMut(&T) -> bool) -> usize {
+            let mut i = 0usize;
+            let mut j = slice.len();
+            while i < j {
+                while i < j && less(&slice[i]) {
+                    i += 1;
+                }
+                while i < j && !less(&slice[j - 1]) {
+                    j -= 1;
+                }
+                if i < j {
+                    slice.swap(i, j - 1);
+                    i += 1;
+                    j -= 1;
+                }
+            }
+            i
+        }
         self.free = Vec::new();
         self.dirty = Vec::new();
         self.changed = Vec::new();
@@ -2346,6 +2464,7 @@ impl Catalog {
         self.marks = Vec::new();
         self.grams = Vec::new();
         self.lengths = Vec::new();
+        self.chars = Vec::new();
         let kept = |position: usize| keep.as_deref().is_none_or(|keep| keep[position]);
         let mut count = 0usize;
         let mut size = 0usize;
@@ -2401,7 +2520,7 @@ impl Catalog {
         debug_assert_eq!(folded.len(), size);
         self.names = Vec::new();
         let entries = &self.entries;
-        rows.sort_unstable_by(|left, right| {
+        let cmp_row = |left: &Row, right: &Row| {
             left.prefix.cmp(&right.prefix).then_with(|| {
                 let left_entry = &entries[(left.position & !DIFFERS) as usize];
                 let right_entry = &entries[(right.position & !DIFFERS) as usize];
@@ -2422,35 +2541,86 @@ impl Catalog {
                     (right_key, right_raw, right_entry),
                 )
             })
-        });
+        };
+        let sort_workers = if rows.len() >= 65_536 {
+            std::thread::available_parallelism()
+                .map_or(1, |count| count.get())
+                .clamp(1, MAX_WORKERS)
+        } else {
+            1
+        };
+        if sort_workers >= 4 {
+            let len = rows.len();
+            let mut sample = [rows[0]; 64];
+            for (k, slot) in sample.iter_mut().enumerate() {
+                *slot = rows[(k * len) / 64];
+            }
+            sample.sort_unstable_by(&cmp_row);
+            let p1 = sample[16];
+            let p2 = sample[32];
+            let p3 = sample[48];
+            let mid = partition_at(&mut rows, |r| cmp_row(r, &p2).is_lt());
+            let (lo, hi) = rows.split_at_mut(mid);
+            let m_lo = partition_at(lo, |r| cmp_row(r, &p1).is_lt());
+            let m_hi = partition_at(hi, |r| cmp_row(r, &p3).is_lt());
+            let (q0, q1) = lo.split_at_mut(m_lo);
+            let (q2, q3) = hi.split_at_mut(m_hi);
+            let parts = [
+                Mutex::new(Some(q0)),
+                Mutex::new(Some(q1)),
+                Mutex::new(Some(q2)),
+                Mutex::new(Some(q3)),
+            ];
+            crate::pool::run_scan(4, |w| {
+                if let Some(slice) = parts[w].lock().unwrap().take() {
+                    slice.sort_unstable_by(&cmp_row);
+                }
+            });
+        } else if sort_workers >= 2 {
+            let len = rows.len();
+            let mut sample = [rows[0]; 32];
+            for (k, slot) in sample.iter_mut().enumerate() {
+                *slot = rows[(k * len) / 32];
+            }
+            sample.sort_unstable_by(&cmp_row);
+            let pivot = sample[16];
+            let mid = partition_at(&mut rows, |r| cmp_row(r, &pivot).is_lt());
+            let (lo, hi) = rows.split_at_mut(mid);
+            let parts = [Mutex::new(Some(lo)), Mutex::new(Some(hi))];
+            crate::pool::run_scan(2, |w| {
+                if let Some(slice) = parts[w].lock().unwrap().take() {
+                    slice.sort_unstable_by(&cmp_row);
+                }
+            });
+        } else {
+            rows.sort_unstable_by(&cmp_row);
+        }
         let headroom = (count / 64).max(1024);
         let mut names = Vec::with_capacity(size + headroom * 16);
         let mut marks = Vec::with_capacity(count / MARK + 1);
-        for (row, item) in rows.iter().enumerate() {
+        for (row, item) in rows.iter_mut().enumerate() {
+            let out_pos = names.len() as u32;
             if row % MARK == 0 {
-                marks.push(names.len() as u32);
+                marks.push(out_pos);
             }
             let start = item.start as usize;
             let end = start + memchr::memchr(0, &folded[start..]).unwrap();
             names.extend_from_slice(&folded[start..=end]);
+            if item.position & DIFFERS == 0 {
+                item.start = out_pos;
+            } else {
+                item.start = (end + 1) as u32;
+            }
         }
         debug_assert_eq!(names.len(), text);
-        let mut scan = 0usize;
         for item in rows.iter_mut() {
-            let (key, raw) = split(
-                &folded,
-                item.start,
-                item.position & DIFFERS != 0,
-                entries[(item.position & !DIFFERS) as usize].length,
-            );
-            item.start = if item.position & DIFFERS == 0 {
-                scan as u32
-            } else {
+            if item.position & DIFFERS != 0 {
+                let raw_start = item.start as usize;
+                let len = usize::from(entries[(item.position & !DIFFERS) as usize].length);
                 let offset = names.len() as u32;
-                names.extend_from_slice(raw);
-                offset
-            };
-            scan += key.len() + 1;
+                names.extend_from_slice(&folded[raw_start..raw_start + len]);
+                item.start = offset;
+            }
         }
         drop(folded);
         self.names = names;
@@ -2524,8 +2694,10 @@ impl Catalog {
         self.extra = extra;
         self.rows = self.entries.len();
         self.text = text;
-        self.grams = block_grams(&self.names[..text], &marks);
-        self.lengths = block_lengths(&self.names[..text], &marks);
+        let (grams, lengths, chars) = block_summaries(&self.names[..text], &marks);
+        self.grams = grams;
+        self.lengths = lengths;
+        self.chars = chars;
         self.marks = marks;
         self.settled = true;
         if self.stale {
@@ -2693,8 +2865,14 @@ impl Catalog {
         (row, start)
     }
 
-    fn pieces(&self, ranges: &[Segment], mask: &[(usize, u64)]) -> Vec<(u8, Segment)> {
+    fn pieces(
+        &self,
+        ranges: &[Segment],
+        mask: &[(usize, u64)],
+        need_chars: u64,
+    ) -> Vec<(u8, Segment)> {
         let blocks = self.marks.len();
+        let filter_chars = need_chars != 0 && self.chars.len() == blocks;
         let filtered = !mask.is_empty() && self.grams.len() == blocks * GRAM_WORDS;
         let mut out = Vec::new();
         for &(from, first, to) in ranges {
@@ -2715,10 +2893,11 @@ impl Catalog {
                     .get(block + 1)
                     .map_or(self.text, |&next| next as usize)
                     .min(to);
-                if !filtered
-                    || mask
-                        .iter()
-                        .all(|&(word, bits)| self.grams[word * blocks + block] & bits == bits)
+                if (!filter_chars || self.chars[block] & need_chars == need_chars)
+                    && (!filtered
+                        || mask
+                            .iter()
+                            .all(|&(word, bits)| self.grams[word * blocks + block] & bits == bits))
                 {
                     let row = if begin == from { first } else { block * MARK };
                     let length = self.lengths.get(block).copied().unwrap_or(0);
@@ -2728,6 +2907,35 @@ impl Catalog {
             }
         }
         by_length(out)
+    }
+
+    fn char_filtered_segments(&self, need_chars: u64) -> Vec<Segment> {
+        if self.text == 0 {
+            return Vec::new();
+        }
+        let blocks = self.marks.len();
+        if need_chars == 0 || self.chars.len() != blocks {
+            return vec![(0, 0, self.text)];
+        }
+        let mut segments: Vec<Segment> = Vec::new();
+        for (block, &bits) in self.chars.iter().enumerate() {
+            if bits & need_chars != need_chars {
+                continue;
+            }
+            let begin = self.marks[block] as usize;
+            let end = self
+                .marks
+                .get(block + 1)
+                .map_or(self.text, |&next| next as usize);
+            if let Some(last) = segments.last_mut()
+                && last.2 == begin
+            {
+                last.2 = end;
+            } else {
+                segments.push((begin, block * MARK, end));
+            }
+        }
+        segments
     }
 
     fn shares(&self, ranges: &[Segment], solo: bool, threshold: usize) -> Vec<Vec<Segment>> {
@@ -3119,6 +3327,8 @@ struct Fuzzer<'a> {
     max_raw: i32,
     limit: usize,
     filter: Filter,
+    shared_floor: &'a AtomicI32,
+    floor: i32,
     heap: BinaryHeap<FuzzyKey>,
     cache: FastU32Map,
     scope_cache: FastU32Map,
@@ -3131,8 +3341,9 @@ impl<'a> Fuzzer<'a> {
         token: &'a [u8],
         limit: usize,
         filter: Filter,
+        shared_floor: &'a AtomicI32,
     ) -> Self {
-        let max_raw = 40 + (token.len().saturating_sub(1) as i32) * 46;
+        let max_raw = crate::fuzzy::max_raw_score(token);
         Self {
             catalog,
             query,
@@ -3141,6 +3352,8 @@ impl<'a> Fuzzer<'a> {
             max_raw,
             limit,
             filter,
+            shared_floor,
+            floor: shared_floor.load(Ordering::Relaxed),
             heap: BinaryHeap::with_capacity(limit + 1),
             cache: FastU32Map::default(),
             scope_cache: FastU32Map::default(),
@@ -3148,7 +3361,10 @@ impl<'a> Fuzzer<'a> {
     }
 
     fn push(&mut self, name: &[u8], slot: u32, first: Option<usize>) {
-        if !self.query.accepts(name) {
+        if name.len() < self.token.len()
+            || self.max_raw - (name.len() as i32) / 4 < self.floor
+            || !self.query.accepts(name)
+        {
             return;
         }
         let matched = match first {
@@ -3167,13 +3383,15 @@ impl<'a> Fuzzer<'a> {
             return;
         }
         let floor = if self.catalog.stale { 0 } else { entry.noise };
+        let upper = self.max_raw - (name.len() as i32) / 4 - i32::from(floor) * 45;
+        if upper < self.floor {
+            return;
+        }
         if self.heap.len() == self.limit
             && let Some(&(Reverse(worst_score), worst_slot)) = self.heap.peek()
+            && (upper < worst_score || (upper == worst_score && slot > worst_slot))
         {
-            let upper = self.max_raw - (name.len() as i32) / 4 - i32::from(floor) * 45;
-            if upper < worst_score || (upper == worst_score && slot > worst_slot) {
-                return;
-            }
+            return;
         }
         if let Some(ancestor) = self.filter.under
             && !self
@@ -3185,9 +3403,13 @@ impl<'a> Fuzzer<'a> {
         let Some(raw) = crate::fuzzy::score_subsequence(self.token, name) else {
             return;
         };
+        let ceiling = raw - i32::from(floor) * 45;
+        if ceiling < self.floor {
+            return;
+        }
         if self.heap.len() == self.limit
             && let Some(&worst) = self.heap.peek()
-            && (Reverse(raw - i32::from(floor) * 45), slot) > worst
+            && (Reverse(ceiling), slot) > worst
         {
             return;
         }
@@ -3207,6 +3429,15 @@ impl<'a> Fuzzer<'a> {
             self.heap.pop();
             self.heap.push(key);
         }
+        if self.heap.len() == self.limit
+            && let Some(&(Reverse(worst_score), _)) = self.heap.peek()
+            && worst_score > self.floor
+        {
+            self.floor = worst_score;
+            if worst_score > self.shared_floor.load(Ordering::Relaxed) {
+                self.shared_floor.fetch_max(worst_score, Ordering::Relaxed);
+            }
+        }
     }
 
     fn scan(&mut self, (from, first, to): Segment) {
@@ -3215,10 +3446,18 @@ impl<'a> Fuzzer<'a> {
         let rare_idx = self.rare_idx;
         let rare = self.token[rare_idx];
         let (mut position, mut row, mut start) = (from, first, from);
+        let mut checks = 0u32;
         while position < to {
             let Some(offset) = memchr::memchr(rare, &names[position..to]) else {
                 break;
             };
+            checks = checks.wrapping_add(1);
+            if checks & 63 == 0 {
+                let global = self.shared_floor.load(Ordering::Relaxed);
+                if global > self.floor {
+                    self.floor = global;
+                }
+            }
             let found = position + offset;
             let row_start = if found == position {
                 position
@@ -3227,9 +3466,15 @@ impl<'a> Fuzzer<'a> {
             };
             let end = catalog.row_end(found);
             let name = &names[row_start..end];
-            if self.query.accepts(name) {
-                let matched = if rare_idx == 0 {
-                    crate::fuzzy::is_subsequence(&self.token[1..], &name[found - row_start + 1..])
+            if name.len() >= self.token.len()
+                && self.max_raw - (name.len() as i32) / 4 >= self.floor
+                && self.query.accepts(name)
+            {
+                let local = found - row_start;
+                let matched = if local + (self.token.len() - rare_idx) > name.len() {
+                    false
+                } else if rare_idx == 0 {
+                    crate::fuzzy::is_subsequence(&self.token[1..], &name[local + 1..])
                 } else {
                     crate::fuzzy::is_subsequence(self.token, name)
                 };
@@ -3455,12 +3700,17 @@ impl SearchIndex {
                 let (past, past_start) = bound(b'`');
                 ranker.walk((low_start, low, near_start));
                 ranker.walk((under_start, under, past_start));
+                let ext_chars = match parsed.extensions.as_slice() {
+                    [extension] => char_mask(&[extension.as_bytes()]),
+                    _ => 0,
+                };
                 let rest = catalog.pieces(
                     &[
                         (near_start, near, under_start),
                         (past_start, past, high_start),
                     ],
                     &[],
+                    ext_chars,
                 );
                 ranker.sweep(&rest, 2, None);
             } else {
@@ -3475,7 +3725,7 @@ impl SearchIndex {
         if let [extension] = parsed.extensions.as_slice() {
             parts.push(extension.as_bytes());
         }
-        let pieces = catalog.pieces(&ranges, &gram_mask(&parts));
+        let pieces = catalog.pieces(&ranges, &gram_mask(&parts), char_mask(&parts));
         let tier = if parsed.text.is_empty() { 1 } else { 3 };
         ranker.sweep(&pieces, tier, Some(&finder));
         ranker.finish()
@@ -3635,38 +3885,41 @@ impl SearchIndex {
             return Vec::new();
         }
         let token = tokens[0];
-        let mut fuzzer = Fuzzer::new(catalog, &query, token, limit, filter);
-        let solo = Solo::enter();
-        let groups = catalog.shares(&[(0, 0, catalog.text)], solo.0, PARALLEL_BYTES);
-        if groups.len() <= 1 {
-            for &segment in groups.iter().flatten() {
-                fuzzer.scan(segment);
-            }
-        } else {
-            let query = &query;
-            let found: Vec<Vec<FuzzyKey>> = std::thread::scope(|scope| {
-                let workers: Vec<_> = groups[1..]
-                    .iter()
-                    .map(|group| {
-                        scope.spawn(move || {
-                            let mut local = Fuzzer::new(catalog, query, token, limit, filter);
-                            for &segment in group {
-                                local.scan(segment);
-                            }
-                            local.heap.into_vec()
-                        })
-                    })
-                    .collect();
-                for &segment in &groups[0] {
+        let mut need_parts = vec![token];
+        if let [extension] = query.extensions.as_slice() {
+            need_parts.push(extension.as_bytes());
+        }
+        let need_chars = char_mask(&need_parts);
+        let segments = catalog.char_filtered_segments(need_chars);
+        let shared_floor = AtomicI32::new(i32::MIN);
+        let mut fuzzer = Fuzzer::new(catalog, &query, token, limit, filter, &shared_floor);
+        if !segments.is_empty() {
+            let solo = Solo::enter();
+            let groups = catalog.shares(&segments, solo.0, FUZZY_PARALLEL_BYTES);
+            if groups.len() <= 1 {
+                for &segment in groups.iter().flatten() {
                     fuzzer.scan(segment);
                 }
-                workers
-                    .into_iter()
-                    .map(|worker| worker.join().unwrap_or_default())
-                    .collect()
-            });
-            for key in found.into_iter().flatten() {
-                fuzzer.offer(key);
+            } else {
+                let query_ref = &query;
+                let floor_ref = &shared_floor;
+                let results: Vec<Mutex<Option<Vec<FuzzyKey>>>> =
+                    (0..groups.len()).map(|_| Mutex::new(None)).collect();
+                crate::pool::run_scan(groups.len(), |w| {
+                    let mut local =
+                        Fuzzer::new(catalog, query_ref, token, limit, filter, floor_ref);
+                    for &segment in &groups[w] {
+                        local.scan(segment);
+                    }
+                    *results[w].lock().unwrap() = Some(local.heap.into_vec());
+                });
+                for slot in results {
+                    if let Some(keys) = slot.into_inner().unwrap() {
+                        for key in keys {
+                            fuzzer.offer(key);
+                        }
+                    }
+                }
             }
         }
         for &(slot, start, end) in &self.delta {
@@ -4234,20 +4487,32 @@ impl<'a> QueryRunner<'a> {
     fn scan_segment(&mut self, finder: &Finder<'_>, (from, first, to): Segment) {
         let catalog = self.catalog;
         let names = &catalog.names;
+        let parsed = match self.matcher {
+            NameMatcher::Pattern { parsed, .. } => Some(parsed),
+            _ => None,
+        };
         let (mut position, mut row, mut start) = (from, first, from);
         while position < to {
             let Some(offset) = finder.find(&names[position..to]) else {
                 break;
             };
             let found = position + offset;
-            (row, start) = catalog.locate(found, row, start);
+            let row_start = if found == position {
+                position
+            } else {
+                position + memchr::memrchr(0, &names[position..found]).map_or(0, |zero| zero + 1)
+            };
             let end = catalog.row_end(found);
-            if !catalog.is_dirty(row) {
-                self.consider(Some(&names[start..end]), row as u32);
+            let name = &names[row_start..end];
+            if parsed.is_none_or(|query| query.accepts(name)) {
+                (row, _) = catalog.locate(found, row, start);
+                if !catalog.is_dirty(row) {
+                    self.consider(Some(name), row as u32);
+                }
+                row += 1;
+                start = end + 1;
             }
-            row += 1;
-            start = end + 1;
-            position = start;
+            position = end + 1;
         }
     }
 
@@ -4505,7 +4770,11 @@ impl<'a> QueryRunner<'a> {
                 if let [extension] = parsed.extensions.as_slice() {
                     parts.push(extension.as_bytes());
                 }
-                let pieces = catalog.pieces(&[(0, 0, catalog.text)], &gram_mask(&parts));
+                let pieces = catalog.pieces(
+                    &[(0, 0, catalog.text)],
+                    &gram_mask(&parts),
+                    char_mask(&parts),
+                );
                 for &(_, segment) in &pieces {
                     self.scan_segment(finder, segment);
                 }
@@ -5919,5 +6188,75 @@ mod tests {
         assert_eq!(scoped_fs.get(catalog.slot_of_id(20).unwrap()), 1_200);
         assert_eq!(scoped_fs.get(catalog.slot_of_id(21).unwrap()), 1_200);
         assert_eq!(scoped_fs.get(catalog.slot_of_id(22).unwrap()), 0);
+    }
+
+    #[test]
+    fn char_mask_and_anchored_fuzzy_match_brute_force_with_zero_false_negatives() {
+        let mut catalog = Catalog::new(1, 0);
+        catalog.insert_link(record_meta(20, 5, true, "Docs", 0, 100));
+        let samples = [
+            "Báo cáo tổng kết quý 4.pdf",
+            "Đề cương đồ án tốt nghiệp.docx",
+            "zzzz_alpha_z_beta_z_omega.rs",
+            "q_before_x_mid_q_end_z.txt",
+            "x_only_at_start_ab.log",
+            "ab_only_before_x.log",
+            "zz_ab_zz_cd_zz.rs",
+            "launcher_window.rs",
+            "日本語_テスト_ファイル.md",
+            "hệ_thống_điều_hành_2026.pptx",
+        ];
+        for (i, name) in samples.iter().enumerate() {
+            catalog.insert_link(record_meta(100 + i as u64, 20, false, name, 100, 100));
+        }
+        for i in 0..320u64 {
+            catalog.insert_link(record_meta(
+                1000 + i,
+                20,
+                false,
+                &format!("filler_entry_{i:04}.dat"),
+                100,
+                100,
+            ));
+        }
+        let index = catalog.search_index();
+        assert_eq!(catalog.chars.len(), catalog.marks.len());
+
+        for query in [
+            "bctkq",
+            "bctkq .pdf",
+            "dcdt",
+            "zabo",
+            "qxqz",
+            "axb",
+            "abx",
+            "zabcd",
+            "lwin .rs",
+            "htdh",
+            "日本md",
+        ] {
+            let parsed = Query::parse(query);
+            let token = parsed.text.as_bytes();
+            let got: Vec<PathBuf> = index
+                .fuzzy_ids(&catalog, query, 50)
+                .into_iter()
+                .filter_map(|s| catalog.path("D:\\", s))
+                .collect();
+            let mut expected = Vec::new();
+            for name in samples {
+                let folded = fold(name);
+                if parsed.accepts(folded.as_bytes())
+                    && crate::fuzzy::score(token, folded.as_bytes()).is_some()
+                {
+                    expected.push(PathBuf::from(format!("D:\\Docs\\{name}")));
+                }
+            }
+            for want in &expected {
+                assert!(
+                    got.contains(want),
+                    "missing {want:?} for query {query:?}; got {got:?}"
+                );
+            }
+        }
     }
 }

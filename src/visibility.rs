@@ -2,6 +2,7 @@ use crate::catalog::Component;
 use crate::pipe::{open_file, wide};
 use std::collections::HashMap;
 use std::fs::File;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::io;
 use std::mem::size_of;
 use std::os::windows::io::AsRawHandle;
@@ -21,10 +22,31 @@ use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 const SHARE: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
 
+#[derive(Default)]
+struct U64Hasher(u64);
+
+impl Hasher for U64Hasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(b);
+        }
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.0 = value.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+type FastKnownMap = HashMap<u64, Option<usize>, BuildHasherDefault<U64Hasher>>;
+
 pub struct Root {
     root: File,
     directories: Vec<File>,
-    known: HashMap<u64, Option<usize>>,
+    known: FastKnownMap,
 }
 
 impl Root {
@@ -51,7 +73,7 @@ impl Root {
         Ok(Self {
             root: file,
             directories: Vec::new(),
-            known: HashMap::new(),
+            known: FastKnownMap::default(),
         })
     }
 

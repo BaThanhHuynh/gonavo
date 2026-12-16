@@ -21,6 +21,7 @@ pub mod motion;
 pub mod notes;
 pub mod ntfs;
 pub mod pipe;
+pub(crate) mod pool;
 pub mod service;
 pub mod settings;
 pub mod settings_window;

@@ -2,6 +2,80 @@
 
 Each version starts with a short summary, followed by a list of changes, written in every interface language: Vietnamese, English, Simplified Chinese, Japanese, Russian, Korean, Spanish, French and German. Gonavo shows the section that matches its interface language in Settings > Updates, and the release workflow publishes the same section on GitHub Releases.
 
+## v0.2.42
+
+### Tiếng Việt
+
+Tối ưu sâu thuật toán tìm kiếm, luồng xử lý song song và lời gọi hệ thống trong cả dịch vụ chỉ mục lẫn trình khởi chạy, giúp tốc độ tìm kiếm, tìm gần đúng, dựng chỉ mục và phản hồi từng phím nhanh hơn nhiều lần trong khi vẫn giữ nguyên mức tiêu thụ RAM thấp.
+
+- Thêm mặt nạ ký tự theo từng khối 64 mục (chỉ 0,125 byte/mục), kết hợp cắt tỉa ngưỡng điểm chia sẻ, chặn trên toán học chặt và quy hoạch động cửa sổ hẹp cho thuật toán tìm gần đúng: độ trễ tìm kiếm p50 trên 1 triệu tệp giảm hơn 14 lần và tìm gần đúng p50 giảm hơn 12 lần.
+- Thay thế việc tạo luồng mới mỗi truy vấn bằng cụm luồng chờ tái sử dụng cho quét chỉ mục, tính dung lượng thư mục và tìm song song nhiều ổ đĩa; song song hóa bước sắp xếp dựng lại chỉ mục (nhanh hơn 1,4 đến 1,6 lần) và gộp một lượt quét tổng hợp khối.
+- Loại bỏ tới 40 lời gọi hệ thống kiểm tra ổ đĩa mỗi lần gõ phím trong trình khởi chạy bằng cách truyền sẵn cờ thư mục từ dịch vụ, đồng thời chuyển xếp hạng lịch sử đã học sang tra cứu O(1) theo truy vấn, đệm danh sách ổ đĩa cố định và dùng hàm băm nhanh cho bộ đệm kiểm tra quyền truy cập.
+
+### English
+
+Deeply optimized search algorithms, worker concurrency and system calls across both the indexing service and the launcher, delivering multi-fold speedups for indexing, search, fuzzy fallback and per-keystroke responsiveness while keeping memory footprint unchanged.
+
+- Added 64-row block character bitmasks (0.125 bytes/item) alongside shared-floor pruning, tighter fuzzy upper bounds and tight-window dynamic programming, cutting 1M-item search p50 latency by over 14x and fuzzy p50 latency by over 12x.
+- Replaced per-query thread creation with persistent worker pools for index scanning, folder-size aggregation and multi-drive queries, parallelized index relayout sorting (1.4x to 1.6x faster builds) and fused block summary construction into a single pass.
+- Eliminated up to 40 synchronous disk attribute syscalls per keystroke in the launcher by reading directory flags directly from the service protocol, switched learned-history ranking to O(1) per-query lookup, cached fixed-drive enumeration and sped up ACL visibility caching with a fast non-cryptographic hasher.
+
+### 简体中文
+
+深度优化索引服务与启动器的搜索算法、并发线程池和系统调用，在保持低内存占用的前提下显著提升建索引、精确与模糊搜索以及每次按键的响应速度。
+
+- 新增每 64 条一组的块级字符位图（仅占 0.125 字节/项），结合共享下界剪枝、更紧凑的模糊评分上界和窄窗口动态规划，百万级文件搜索 p50 延迟降低超 14 倍，模糊搜索 p50 延迟降低超 12 倍。
+- 使用常驻工作线程池替代每次查询新建线程，用于索引扫描、文件夹体积统计和多盘并行查询；并行化索引重排排序（构建提速 1.4 至 1.6 倍）并将块摘要合并为单次遍历。
+- 通过直接从服务协议获取目录标志，消除启动器每次按键多达 40 次同步磁盘属性系统调用；将学习历史排序优化为单次查询 O(1) 查找，缓存固定磁盘检测并使用高速非加密哈希加速权限可见性缓存。
+
+### 日本語
+
+インデックスサービスとランチャー双方の検索アルゴリズム、並列スレッド運用、システムコールを大幅に最適化し、低いメモリ使用量を保ったままインデックス構築・検索・ファジー検索・キー入力応答を大きく高速化しました。
+
+- 64 件単位のブロック文字ビットマスク（1 件あたり 0.125 バイト）と共有スコア下限による枝刈り、厳密な上限評価、狭ウィンドウ動的計画法を導入し、100 万ファイル検索の p50 レイテンシを 14 倍以上、ファジー検索の p50 を 12 倍以上短縮しました。
+- クエリごとのスレッド生成を常駐ワーカープールへ置き換え、インデックス走査・フォルダ容量集計・複数ドライブ検索のオーバーヘッドを削減するとともに、再配置ソートの並列化（構築 1.4 から 1.6 倍高速化）とブロック集計の 1 パス化を行いました。
+- サービスプロトコルからディレクトリ種別を直接受け取ることで、ランチャーのキー入力ごとに発生していた最大 40 回の同期ディスク属性呼び出しを撤廃し、学習履歴ランキングの O(1) 参照化、固定ドライブ列挙のキャッシュ、高速ハッシュによる権限キャッシュ最適化を実施しました。
+
+### Русский
+
+Глубоко оптимизированы алгоритмы поиска, многопоточность и системные вызовы в службе индексации и окне поиска: заметно ускорены построение индекса, обычный и нечёткий поиск, а также отклик на каждое нажатие клавиши без роста потребления памяти.
+
+- Добавлены битовые маски символов на блоки по 64 записи (0,125 байта на элемент) вместе с общим порогом отсечения, точной верхней оценкой и узким окном динамического программирования, что ускорило медианный поиск по миллиону файлов более чем в 14 раз и нечёткий поиск более чем в 12 раз.
+- Создание потоков на каждый запрос заменено постоянными пулами воркеров для сканирования, подсчёта размеров папок и параллельного опроса дисков; распараллелена сортировка пересборки индекса (ускорение в 1,4 до 1,6 раза) и объединено построение сводок блоков в один проход.
+- Устранено до 40 синхронных обращений к атрибутам диска на каждое нажатие клавиши в лаунчере за счёт передачи признака папки прямо из службы; ранжирование истории переведено на O(1)-поиск по запросу, кэшируется список фиксированных дисков и ускорен кэш проверки прав доступа.
+
+### 한국어
+
+인덱싱 서비스와 런처 전반의 검색 알고리즘, 스레드 풀, 시스템 호출을 대폭 최적화해 낮은 메모리 사용량을 유지하면서도 색인 생성, 일반·퍼지 검색 및 키 입력 반응 속도를 크게 끌어올렸습니다.
+
+- 64개 항목 단위 블록 문자 비트마스크(항목당 0.125바이트)와 공유 하한 가지치기, 정밀 상한 계산, 좁은 창 동적 계획법을 적용해 100만 파일 기준 검색 p50 지연을 14배 이상, 퍼지 검색 p50 지연을 12배 이상 단축했습니다.
+- 쿼리마다 새 스레드를 만들던 방식을 상주 워커 풀로 교체해 인덱스 스캔, 폴더 크기 집계, 다중 드라이브 병렬 조회 오버헤드를 줄이고, 재정렬 병렬화(빌드 1.4배에서 1.6배 향상)와 블록 요약 단일 패스화를 적용했습니다.
+- 서비스 프로토콜에서 디렉터리 여부를 직접 받아 런처 키 입력당 최대 40회 발생하던 동기 디스크 속성 조회를 제거하고, 학습 이력 순위 계산의 O(1) 조회화, 고정 드라이브 목록 캐싱, 고속 해시 기반 접근 권한 캐시 최적화를 수행했습니다.
+
+### Español
+
+Se optimizaron en profundidad los algoritmos de búsqueda, la concurrencia y las llamadas al sistema tanto en el servicio de indexación como en el lanzador, acelerando varias veces la indexación, las búsquedas y la respuesta por pulsación sin aumentar el uso de memoria.
+
+- Se añadieron máscaras de bits de caracteres por bloques de 64 entradas (0,125 bytes por elemento) junto con poda por umbral compartido, cotas superiores más ajustadas y programación dinámica de ventana estrecha, reduciendo en más de 14 veces la latencia p50 sobre un millón de archivos y en más de 12 veces la búsqueda aproximada.
+- Se sustituyó la creación de hilos por consulta por grupos de trabajadores persistentes para el escaneo, el cálculo de tamaños de carpetas y las consultas en varios discos; además se paralelizó la ordenación del índice (construcción entre 1,4 y 1,6 veces más rápida) y se unificó el resumen de bloques en una sola pasada.
+- Se eliminaron hasta 40 llamadas síncronas a atributos de disco por pulsación en el lanzador leyendo el tipo de carpeta directamente del protocolo del servicio, se pasó el historial aprendido a búsqueda O(1) por consulta, se almacenó en caché la detección de discos fijos y se aceleró la caché de permisos ACL.
+
+### Français
+
+Optimisation approfondie des algorithmes de recherche, de la concurrence et des appels système dans le service d’indexation comme dans le lanceur, multipliant la vitesse d’indexation, de recherche et de réactivité à la frappe sans augmenter l’empreinte mémoire.
+
+- Ajout de masques binaires de caractères par blocs de 64 entrées (0,125 octet par élément) combinés à un élagage par seuil partagé, des bornes supérieures plus serrées et une programmation dynamique à fenêtre réduite, divisant par plus de 14 la latence médiane sur un million de fichiers et par plus de 12 celle de la recherche floue.
+- Remplacement de la création de threads par requête par des pools persistants pour l’analyse, le calcul de taille des dossiers et les requêtes multidisques ; parallélisation du tri de reconstruction (1,4 à 1,6 fois plus rapide) et fusion du résumé de blocs en une seule passe.
+- Suppression de jusqu’à 40 appels disque synchrones par frappe dans le lanceur en transmettant directement l’indicateur de dossier depuis le service, passage du classement de l’historique appris en O(1) par requête, mise en cache des disques fixes et accélération du cache de visibilité ACL.
+
+### Deutsch
+
+Suchalgorithmen, Nebenläufigkeit und Systemaufrufe wurden im Indexdienst wie auch im Launcher tiefgreifend optimiert, was Indexaufbau, Suche, unscharfe Suche und Tastenreaktion bei unverändert niedrigem Speicherbedarf um ein Vielfaches beschleunigt.
+
+- 64-Einträge-Block-Zeichenbitmasken (0,125 Byte pro Eintrag) kombiniert mit geteilter Schwellenwert-Beschneidung, engeren Obergrenzen und dynamischer Programmierung mit schmalem Fenster senken die p50-Suchlatenz bei einer Million Dateien um über das 14-Fache und die der unscharfen Suche um über das 12-Fache.
+- Die Thread-Erzeugung pro Abfrage wurde durch dauerhafte Worker-Pools für Scans, Ordnergrößen und Mehrfachlaufwerke ersetzt; zudem wurden die Neuaufbau-Sortierung parallelisiert (1,4- bis 1,6-mal schneller) und Blockzusammenfassungen in einem Durchlauf vereint.
+- Durch direkte Übertragung des Ordner-Flags im Dienstprotokoll entfallen bis zu 40 synchrone Datenträger-Attributabfragen pro Tastendruck im Launcher; die gelernte Verlaufswertung arbeitet nun in O(1) pro Abfrage, feste Laufwerke werden zwischengespeichert und der ACL-Sichtbarkeitscache nutzt einen schnellen Hasher.
+
 ## v0.2.41
 
 ### Tiếng Việt

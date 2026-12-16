@@ -21,6 +21,20 @@ pub struct Learned {
     entries: Vec<(String, String, u32)>,
 }
 
+pub struct LearnedQuery {
+    boosts: HashMap<String, u32>,
+}
+
+impl LearnedQuery {
+    pub fn boost(&self, target: &OsStr) -> u32 {
+        if self.boosts.is_empty() {
+            return 0;
+        }
+        let key = target.to_string_lossy().to_lowercase();
+        self.boosts.get(&key).copied().unwrap_or(0)
+    }
+}
+
 impl Learned {
     pub fn load() -> Self {
         Self {
@@ -56,21 +70,62 @@ impl Learned {
         }
     }
 
+    pub fn prepare(&self, query: &str) -> LearnedQuery {
+        let query = fold(query.trim());
+        if query.is_empty() || self.entries.is_empty() {
+            return LearnedQuery {
+                boosts: HashMap::new(),
+            };
+        }
+        let mut counts: HashMap<String, (u32, u32)> = HashMap::new();
+        for (stored_query, stored_target, count) in &self.entries {
+            let is_exact = *stored_query == query;
+            let is_prefix = !is_exact && query.len() >= 2 && stored_query.starts_with(&query);
+            if !is_exact && !is_prefix {
+                continue;
+            }
+            let entry = counts.entry(stored_target.to_lowercase()).or_default();
+            if is_exact {
+                entry.0 = entry.0.saturating_add(*count);
+            } else {
+                entry.1 = entry.1.saturating_add(*count);
+            }
+        }
+        let boosts = counts
+            .into_iter()
+            .map(|(target, (exact, prefix))| {
+                let score = if exact > 0 {
+                    exact.saturating_mul(100).saturating_add(prefix)
+                } else {
+                    prefix
+                };
+                (target, score)
+            })
+            .collect();
+        LearnedQuery { boosts }
+    }
+
     pub fn boost(&self, query: &str, target: &OsStr) -> u32 {
         let query = fold(query.trim());
-        if query.is_empty() {
+        if query.is_empty() || self.entries.is_empty() {
             return 0;
         }
-        let target = target.to_string_lossy().to_lowercase();
+        let mut target_lower: Option<String> = None;
         let mut exact = 0u32;
         let mut prefix = 0u32;
         for (stored_query, stored_target, count) in &self.entries {
-            if stored_target.to_lowercase() != target {
+            let is_exact = *stored_query == query;
+            let is_prefix = !is_exact && query.len() >= 2 && stored_query.starts_with(&query);
+            if !is_exact && !is_prefix {
                 continue;
             }
-            if *stored_query == query {
+            let want = target_lower.get_or_insert_with(|| target.to_string_lossy().to_lowercase());
+            if stored_target.to_lowercase() != *want {
+                continue;
+            }
+            if is_exact {
                 exact = exact.saturating_add(*count);
-            } else if query.len() >= 2 && stored_query.starts_with(&query) {
+            } else {
                 prefix = prefix.saturating_add(*count);
             }
         }
@@ -176,17 +231,24 @@ impl Usage {
     }
 
     pub fn score(&self, item: &Candidate) -> u32 {
-        let target = item.target.to_string_lossy().to_lowercase();
-        let file = leaf(&target);
-        let shortcut = format!("{}.lnk", item.name.to_lowercase());
-        let mut keys = vec![target.as_str(), shortcut.as_str()];
-        if file != target {
-            keys.insert(1, file);
+        if self.counts.is_empty() {
+            return 0;
         }
-        keys.iter()
-            .map(|key| self.counts.get(*key).copied().unwrap_or(0))
-            .find(|count| *count > 0)
-            .unwrap_or(0)
+        let target = item.target.to_string_lossy().to_lowercase();
+        if let Some(&count) = self.counts.get(&target)
+            && count > 0
+        {
+            return count;
+        }
+        let file = leaf(&target);
+        if file != target
+            && let Some(&count) = self.counts.get(file)
+            && count > 0
+        {
+            return count;
+        }
+        let shortcut = format!("{}.lnk", item.name.to_lowercase());
+        self.counts.get(&shortcut).copied().unwrap_or(0)
     }
 
     pub fn most_used(&self, apps: &[Candidate], limit: usize) -> Vec<Candidate> {
@@ -397,5 +459,19 @@ mod tests {
             parsed,
             [("bc".to_owned(), r"D:\Docs\Bao cao.pdf".to_owned(), 2)]
         );
+        for probe in ["bc", "BC", "bao", "b", "other"] {
+            let prepared = learned.prepare(probe);
+            for target in [
+                OsStr::new(r"d:\docs\bao cao.pdf"),
+                OsStr::new(r"D:\Docs\Bao cao.pdf"),
+                OsStr::new(r"C:\other.txt"),
+            ] {
+                assert_eq!(
+                    prepared.boost(target),
+                    learned.boost(probe, target),
+                    "mismatch for {probe:?} / {target:?}"
+                );
+            }
+        }
     }
 }
