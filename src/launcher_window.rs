@@ -72,7 +72,7 @@ use windows::core::{BOOL, BSTR, Interface, PCWSTR};
 use windows_numerics::{Matrix3x2, Vector2};
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, GlobalFree};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+use windows_sys::Win32::Graphics::Dwm::{DwmFlush, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
@@ -110,6 +110,7 @@ const TRAY_EVENT: u32 = WM_APP + 3;
 const SHOW_LAUNCHER: u32 = WM_APP + 5;
 const OPEN_SETTINGS: u32 = WM_APP + 6;
 const SETTINGS_CHANGED: u32 = WM_APP + 9;
+const LIVE_TICK: u32 = WM_APP + 10;
 static SETTINGS_AT_START: AtomicBool = AtomicBool::new(false);
 static UPDATED_AT_START: AtomicBool = AtomicBool::new(false);
 const MENU_OPEN: usize = 1;
@@ -484,6 +485,9 @@ struct Ui {
     updates: Sender<Update>,
     web_outgoing: Sender<(u64, String, Language)>,
     web_pending: RefCell<Option<(u64, String, Language)>>,
+    live_running: Arc<AtomicBool>,
+    live_pending: Arc<AtomicBool>,
+    live_wake: Sender<()>,
     web_query: RefCell<String>,
     web_suggestions: RefCell<Vec<String>>,
     web_cache: RefCell<HashMap<String, Vec<String>>>,
@@ -567,6 +571,9 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
     let (outgoing, work) = mpsc::channel();
     let (updates, incoming) = mpsc::channel();
     let (web_outgoing, web_work) = mpsc::channel::<(u64, String, Language)>();
+    let (live_wake, live_woken) = mpsc::channel::<()>();
+    let live_running = Arc::new(AtomicBool::new(false));
+    let live_pending = Arc::new(AtomicBool::new(false));
     let trace = std::env::var_os("GONAVO_UI_TIMING_FILE")
         .map(|path| OpenOptions::new().append(true).create(true).open(path))
         .transpose()?;
@@ -649,6 +656,9 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         updates: updates.clone(),
         web_outgoing,
         web_pending: RefCell::new(None),
+        live_running: live_running.clone(),
+        live_pending: live_pending.clone(),
+        live_wake,
         web_query: RefCell::new(String::new()),
         web_suggestions: RefCell::new(Vec::new()),
         web_cache: RefCell::new(HashMap::new()),
@@ -716,6 +726,18 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
     ui.add_tray();
     let registered = ui.register_hotkey();
     let handle = hwnd as usize;
+    thread::spawn(move || {
+        while live_woken.recv().is_ok() {
+            while live_running.load(Ordering::Acquire) {
+                if unsafe { DwmFlush() } < 0 {
+                    thread::sleep(Duration::from_millis(16));
+                }
+                if !live_pending.swap(true, Ordering::AcqRel) {
+                    unsafe { PostMessageW(handle as HWND, LIVE_TICK, 0, 0) };
+                }
+            }
+        }
+    });
     let web_updates = updates.clone();
     thread::spawn(move || {
         while let Ok(job) = web_work.recv() {
@@ -973,6 +995,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
             }
         }
         WORK_DONE => ui.receive(),
+        LIVE_TICK => {
+            ui.live_pending.store(false, Ordering::Release);
+            let open = matches!(ui.presence.get(), Presence::Open | Presence::Opening(_));
+            if open && !ui.dragging.get() {
+                ui.poll_live();
+            } else {
+                ui.stop_live();
+            }
+        }
         ICON_DONE => ui.receive_icons(),
         SHOW_LAUNCHER => {
             if !ui.dragging.get() {
@@ -1303,8 +1334,76 @@ impl Ui {
     }
 
     fn forget_backdrop(&self) {
+        self.stop_live();
         if let Some(scene) = self.scene.borrow().as_ref() {
             scene.release_backdrop();
+        }
+    }
+
+    fn start_live(&self) {
+        let wanted = self.settings.borrow().live_glass && uses_lens(self.theme.get());
+        let open = matches!(self.presence.get(), Presence::Open | Presence::Opening(_));
+        let lens = self.scene.borrow().as_ref().is_some_and(Scene::has_lens);
+        if !wanted || !open || !lens || self.scene.borrow().as_ref().is_some_and(Scene::is_live) {
+            return;
+        }
+        let hwnd = self.hwnd.get();
+        if unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) } == 0 {
+            return;
+        }
+        let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        let live = self.scene.borrow().as_ref().is_some_and(|scene| {
+            scene.start_live(windows::Win32::Graphics::Gdi::HMONITOR(monitor))
+        });
+        if !live {
+            unsafe { SetWindowDisplayAffinity(hwnd, WDA_NONE) };
+            return;
+        }
+        self.live_running.store(true, Ordering::Release);
+        let _ = self.live_wake.send(());
+    }
+
+    fn stop_live(&self) {
+        self.live_running.store(false, Ordering::Release);
+        if let Some(scene) = self.scene.borrow().as_ref()
+            && scene.is_live()
+        {
+            scene.stop_live();
+            unsafe { SetWindowDisplayAffinity(self.hwnd.get(), WDA_NONE) };
+        }
+    }
+
+    fn poll_live(&self) {
+        let started = Instant::now();
+        let mut window = RECT::default();
+        unsafe { GetWindowRect(self.hwnd.get(), &mut window) };
+        let area = (
+            window.left,
+            window.top,
+            window.right - window.left,
+            window.bottom - window.top,
+        );
+        let scale = self.scale();
+        let heavy = self.theme.get().blur * scale;
+        let polled = match self.scene.borrow().as_ref() {
+            Some(scene) => scene.poll_live(area, LIGHT_FROST * scale, heavy),
+            None => return,
+        };
+        if let (Some(trace), Ok(changed)) = (self.trace.borrow_mut().as_mut(), &polled) {
+            let _ = writeln!(
+                trace,
+                "live,{},{}",
+                *changed as u8,
+                started.elapsed().as_micros()
+            );
+        }
+        match polled {
+            Ok(false) => {}
+            Ok(true) => self.render(),
+            Err(_) => {
+                self.stop_live();
+                self.start_live();
+            }
         }
     }
 
@@ -1665,6 +1764,11 @@ impl Ui {
         if !uses_lens(next_theme) {
             self.forget_backdrop();
         }
+        if self.settings.borrow().live_glass {
+            self.start_live();
+        } else {
+            self.stop_live();
+        }
         if lang_changed {
             self.lang.set(next_lang);
             if let Ok(fonts) = Fonts::new(next_lang) {
@@ -1784,6 +1888,7 @@ impl Ui {
             self.enter(Mode::Search);
         }
         self.auto_selected.set(select && self.field_has_selection());
+        self.start_live();
         self.animate();
         self.render();
     }
@@ -1821,6 +1926,7 @@ impl Ui {
             KillTimer(self.hwnd.get(), CARET_TIMER);
             KillTimer(self.hwnd.get(), WEB_DEBOUNCE_TIMER);
         }
+        self.stop_live();
         self.web_pending.borrow_mut().take();
         self.cursor.set(None);
         self.settings_hover.set(false);

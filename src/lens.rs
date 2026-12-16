@@ -6,14 +6,22 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_FEATURE_LEVEL_10_0, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
+    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX,
     D3D11_BUFFER_DESC, D3D11_COMPARISON_NEVER, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_SAMPLER_DESC,
     D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT,
     ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView,
     ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
-use windows::core::Result;
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED,
+};
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, IDXGIDevice, IDXGIOutput1, IDXGIOutput5,
+    IDXGIOutputDuplication,
+};
+use windows::Win32::Graphics::Gdi::HMONITOR;
+use windows::core::{Interface, Result};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, ReleaseDC, SRCCOPY, SelectObject,
@@ -197,6 +205,12 @@ fn frost_size((width, height): (i32, i32), divisor: i32) -> (i32, i32) {
     )
 }
 
+struct Live {
+    duplication: IDXGIOutputDuplication,
+    origin: (i32, i32),
+    size: (i32, i32),
+}
+
 pub struct Lens {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
@@ -209,6 +223,7 @@ pub struct Lens {
     sampler: ID3D11SamplerState,
     pictures: Option<Pictures>,
     target: Option<(ID3D11Texture2D, ID3D11RenderTargetView)>,
+    live: Option<Live>,
 }
 
 fn texture_desc(width: i32, height: i32, bind: i32) -> D3D11_TEXTURE2D_DESC {
@@ -280,6 +295,7 @@ impl Lens {
             sampler: sampler.ok_or_else(missing)?,
             pictures: None,
             target: None,
+            live: None,
         })
     }
 
@@ -288,6 +304,7 @@ impl Lens {
     }
 
     pub fn release(&mut self) {
+        self.live = None;
         self.pictures = None;
         self.target = None;
         unsafe { self.context.Flush() };
@@ -450,6 +467,116 @@ impl Lens {
             self.pictures = None;
         }
         frosted
+    }
+
+    pub fn start_live(&mut self, monitor: HMONITOR) -> Result<()> {
+        self.live = None;
+        let adapter = unsafe { self.device.cast::<IDXGIDevice>()?.GetAdapter() }?;
+        let mut index = 0;
+        while let Ok(output) = unsafe { adapter.EnumOutputs(index) } {
+            index += 1;
+            let desc = unsafe { output.GetDesc() }?;
+            if desc.Monitor != monitor {
+                continue;
+            }
+            if !matches!(
+                desc.Rotation,
+                DXGI_MODE_ROTATION_IDENTITY | DXGI_MODE_ROTATION_UNSPECIFIED
+            ) {
+                break;
+            }
+            let duplication = match output.cast::<IDXGIOutput5>() {
+                Ok(output) => unsafe {
+                    output.DuplicateOutput1(&self.device, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM])
+                },
+                Err(_) => unsafe { output.cast::<IDXGIOutput1>()?.DuplicateOutput(&self.device) },
+            }?;
+            let area = desc.DesktopCoordinates;
+            self.live = Some(Live {
+                duplication,
+                origin: (area.left, area.top),
+                size: (area.right - area.left, area.bottom - area.top),
+            });
+            return Ok(());
+        }
+        Err(windows::core::Error::empty())
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.live.is_some()
+    }
+
+    pub fn stop_live(&mut self) {
+        self.live = None;
+    }
+
+    pub fn poll_live(
+        &mut self,
+        window: (i32, i32, i32, i32),
+        light: f32,
+        heavy: f32,
+    ) -> Result<bool> {
+        let Some(live) = &self.live else {
+            return Ok(false);
+        };
+        let duplication = live.duplication.clone();
+        let (origin, output) = (live.origin, live.size);
+        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+        let mut resource = None;
+        if let Err(error) = unsafe { duplication.AcquireNextFrame(0, &mut info, &mut resource) } {
+            if error.code() == DXGI_ERROR_WAIT_TIMEOUT {
+                return Ok(false);
+            }
+            self.live = None;
+            return Err(error);
+        }
+        let copied = (|| -> Result<bool> {
+            let (left, top, width, height) = window;
+            let size = (width, height);
+            let fresh = self.pictures.as_ref().map(|pictures| pictures.size) != Some(size);
+            if info.LastPresentTime == 0 && !fresh {
+                return Ok(false);
+            }
+            let desktop: ID3D11Texture2D = resource
+                .as_ref()
+                .ok_or_else(windows::core::Error::empty)?
+                .cast()?;
+            let (x, y) = (left - origin.0, top - origin.1);
+            let area = D3D11_BOX {
+                left: x.clamp(0, output.0) as u32,
+                top: y.clamp(0, output.1) as u32,
+                front: 0,
+                right: (x + width).clamp(0, output.0) as u32,
+                bottom: (y + height).clamp(0, output.1) as u32,
+                back: 1,
+            };
+            if area.right <= area.left || area.bottom <= area.top {
+                return Ok(false);
+            }
+            let sharp = self.pictures(size)?.sharp.clone();
+            unsafe {
+                self.context.CopySubresourceRegion(
+                    &sharp,
+                    0,
+                    (area.left as i32 - x) as u32,
+                    (area.top as i32 - y) as u32,
+                    0,
+                    &desktop,
+                    0,
+                    Some(&area),
+                )
+            };
+            self.frost(light, heavy)?;
+            Ok(true)
+        })();
+        let released = unsafe { duplication.ReleaseFrame() };
+        if released.is_err() {
+            self.live = None;
+        }
+        match (copied, released) {
+            (Err(error), _) | (Ok(_), Err(error)) => Err(error),
+            (Ok(changed), Ok(())) => Ok(changed),
+        }
     }
 
     pub fn render(

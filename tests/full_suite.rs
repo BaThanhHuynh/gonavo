@@ -345,6 +345,7 @@ fn full_i18n_all_nine_languages_complete_and_non_empty() {
             general_actions_title,
             general_actions_note,
             general_confirm_actions,
+            general_live_glass,
             lang_auto,
             search_drives_title,
             search_drives_note,
@@ -475,6 +476,7 @@ fn full_i18n_all_nine_languages_complete_and_non_empty() {
             general_actions_title,
             general_actions_note,
             general_confirm_actions,
+            general_live_glass,
             lang_auto,
             search_drives_title,
             search_drives_note,
@@ -587,6 +589,7 @@ fn full_menu_settings_and_update_helpers() {
                 confirm_actions: false,
                 language: lang_setting,
                 glass_style: style,
+                live_glass: true,
             };
             let parsed = Settings::parse(&s.render());
             assert_eq!(parsed, s);

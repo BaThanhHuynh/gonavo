@@ -104,6 +104,7 @@ const EMAIL_URL: &str = "mailto:qivarnq3g@gmail.com?subject=Gonavo%20Feedback";
 enum Switch {
     Startup,
     ConfirmActions,
+    LiveGlass,
     Drive(char),
     WebSuggestions,
     UpdateCheck,
@@ -1254,7 +1255,14 @@ impl Window {
         let lang = self.lang();
         let text = strings(lang);
         let mut y = CONTENT_TOP;
-        let bottom = self.group(painter, pal, x0, x1, y, &[ROW_H, ROW_H, ROW_H, ROW_H]);
+        let bottom = self.group(
+            painter,
+            pal,
+            x0,
+            x1,
+            y,
+            &[ROW_H, ROW_H, ROW_H, ROW_H, ROW_H],
+        );
         let row = rect(x0, y, x1, y + ROW_H);
         let area = self.popup(painter, pal, row, &self.settings.hotkey, Hit::Hotkey);
         painter.text(
@@ -1286,6 +1294,22 @@ impl Window {
             pal.text,
         );
         hits.push((Hit::Appearance, area));
+        y += ROW_H;
+        let row = rect(x0, y, x1, y + ROW_H);
+        painter.text(
+            text.general_live_glass,
+            &self.fonts.body,
+            rect(x0 + 10.0, row.top, x1 - 60.0, row.bottom),
+            pal.text,
+        );
+        let area = self.toggle(
+            painter,
+            pal,
+            row,
+            Switch::LiveGlass,
+            self.settings.live_glass,
+        );
+        hits.push((Hit::Toggle(Switch::LiveGlass), area));
         y += ROW_H;
         let row = rect(x0, y, x1, y + ROW_H);
         painter.text(
@@ -2293,6 +2317,7 @@ impl Window {
         match key {
             Switch::Startup => self.startup,
             Switch::ConfirmActions => self.settings.confirm_actions,
+            Switch::LiveGlass => self.settings.live_glass,
             Switch::Drive(letter) => !self.settings.excluded.contains(letter),
             Switch::WebSuggestions => self.settings.web_suggestions,
             Switch::UpdateCheck => self.settings.update_check,
@@ -2583,6 +2608,20 @@ fn click(hwnd: HWND, x: i32, y: i32) {
                 with(|window| {
                     window.settings = settings;
                     window.animate(Switch::ConfirmActions);
+                });
+            }
+        }
+        Hit::Toggle(Switch::LiveGlass) => {
+            let Some((mut settings, owner)) =
+                with(|window| (window.settings.clone(), window.owner))
+            else {
+                return;
+            };
+            settings.live_glass = !settings.live_glass;
+            if commit(&settings, owner) {
+                with(|window| {
+                    window.settings = settings;
+                    window.animate(Switch::LiveGlass);
                 });
             }
         }
@@ -3429,6 +3468,14 @@ mod tests {
                     let style_hit = find(Hit::Appearance).unwrap();
                     let startup_hit = find(Hit::Toggle(Switch::Startup)).unwrap();
                     let confirm_hit = find(Hit::Toggle(Switch::ConfirmActions)).unwrap();
+                    let live_hit = find(Hit::Toggle(Switch::LiveGlass)).unwrap();
+                    assert!(
+                        window
+                            .fonts
+                            .width(text.general_live_glass, &window.fonts.body)
+                            <= live_hit.left - (x0 + 10.0) - 8.0,
+                        "general_live_glass overflows in {lang:?}"
+                    );
                     assert!(
                         window.fonts.width(text.general_hotkey, &window.fonts.body)
                             <= hotkey.left - (x0 + 10.0) - 8.0,

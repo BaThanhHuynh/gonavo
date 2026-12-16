@@ -77,6 +77,7 @@ pub struct Settings {
     pub confirm_actions: bool,
     pub language: LanguageSetting,
     pub glass_style: GlassStyle,
+    pub live_glass: bool,
 }
 
 impl Default for Settings {
@@ -89,6 +90,7 @@ impl Default for Settings {
             confirm_actions: true,
             language: LanguageSetting::Auto,
             glass_style: GlassStyle::Liquid,
+            live_glass: false,
         }
     }
 }
@@ -134,6 +136,9 @@ impl Settings {
                 "glass_style" => {
                     settings.glass_style = GlassStyle::parse(value);
                 }
+                "live_glass" => {
+                    settings.live_glass = value == "1" || value.eq_ignore_ascii_case("true");
+                }
                 _ => {}
             }
         }
@@ -146,14 +151,15 @@ impl Settings {
 
     pub fn render(&self) -> String {
         format!(
-            "hotkey={}\nexcluded={}\nweb_suggestions={}\nupdate_check={}\nconfirm_actions={}\nlanguage={}\nglass_style={}\n",
+            "hotkey={}\nexcluded={}\nweb_suggestions={}\nupdate_check={}\nconfirm_actions={}\nlanguage={}\nglass_style={}\nlive_glass={}\n",
             self.hotkey,
             self.excluded,
             if self.web_suggestions { 1 } else { 0 },
             if self.update_check { 1 } else { 0 },
             if self.confirm_actions { 1 } else { 0 },
             self.language.code(),
-            self.glass_style.code()
+            self.glass_style.code(),
+            if self.live_glass { 1 } else { 0 }
         )
     }
 
@@ -292,6 +298,7 @@ mod tests {
         assert!(settings.update_check);
         assert!(settings.confirm_actions);
         assert_eq!(settings.glass_style, GlassStyle::Liquid);
+        assert!(!settings.live_glass);
     }
 
     #[test]
@@ -304,8 +311,10 @@ mod tests {
             confirm_actions: false,
             language: LanguageSetting::Fixed(Language::Ja),
             glass_style: GlassStyle::Liquid,
+            live_glass: true,
         };
         assert_eq!(Settings::parse(&settings.render()), settings);
+        assert!(!Settings::parse("live_glass=0\n").live_glass);
         assert_eq!(Settings::parse("hotkey=Space\n").hotkey, "Alt+Space");
         let parsed = Settings::parse(
             "excluded=e, f\nweb_suggestions=0\nconfirm_actions=0\nlanguage=ru\nglass_style=light\n",
