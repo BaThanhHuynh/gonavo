@@ -2,6 +2,71 @@
 
 Each version starts with a short summary, followed by a list of changes, written in every interface language: Vietnamese, English, Simplified Chinese, Japanese, Russian, Korean, Spanish, French and German. Gonavo shows the section that matches its interface language in Settings > Updates, and the release workflow publishes the same section on GitHub Releases.
 
+## v0.2.37
+
+### Tiếng Việt
+
+Thêm tùy chọn tắt hộp thoại xác nhận khi chạy các thao tác hệ thống trong Cài đặt.
+
+- Bổ sung mục Thao tác hệ thống trong Cài đặt > Chung (tương ứng khóa `confirm_actions` trong `settings.ini`, mặc định bật) cho phép bỏ bước hỏi xác nhận trước khi khởi động lại, tắt máy, đăng xuất hoặc dọn sạch thùng rác.
+- Thay đổi có hiệu lực ngay lập tức mà không cần khởi động lại Gonavo; hai thao tác Khóa máy và Ngủ vẫn chạy trực tiếp không hỏi xác nhận.
+
+### English
+
+Added an option in Settings to skip confirmation prompts when running system actions.
+
+- Added a System actions toggle under Settings > General (`confirm_actions` in `settings.ini`, enabled by default) to optionally skip confirmation before restarting, shutting down, signing out or emptying the Recycle Bin.
+- Takes effect immediately without restarting Gonavo; Lock and Sleep continue to run directly without confirmation.
+
+### 简体中文
+
+在设置中新增关闭系统操作确认弹窗的选项。
+
+- 在“设置 > 常规”下新增“系统操作”开关（对应 `settings.ini` 中的 `confirm_actions`，默认开启），可选择在重启、关机、注销或清空回收站前跳过确认弹窗。
+- 切换后立即生效，无需重启 Gonavo；锁屏和睡眠操作继续直接执行，不弹窗确认。
+
+### 日本語
+
+設定からシステムアクション実行時の確認ダイアログをオフにできるオプションを追加しました。
+
+- 「設定 > 一般」にシステムアクションの確認切り替え（`settings.ini` の `confirm_actions`、既定でオン）を追加し、再起動、シャットダウン、サインアウト、ごみ箱を空にする前の確認を省略できるようになりました。
+- 設定は Gonavo を再起動せず即座に反映されます。ロックとスリープは引き続き確認なしで即時実行されます。
+
+### Русский
+
+В настройках появилась возможность отключить подтверждение при запуске системных действий.
+
+- В разделе Настройки > Общие добавлен переключатель системных действий (ключ `confirm_actions` в `settings.ini`, включен по умолчанию), позволяющий пропускать подтверждение перед перезагрузкой, выключением, выходом из системы и очисткой корзины.
+- Изменение применяется сразу без перезапуска Gonavo; блокировка и сон по-прежнему выполняются без подтверждения.
+
+### 한국어
+
+설정에서 시스템 작업 실행 시 확인 창을 끌 수 있는 옵션을 추가했습니다.
+
+- 설정 > 일반에 시스템 작업 확인 토글(`settings.ini`의 `confirm_actions`, 기본값 켜짐)을 추가해 다시 시작, 시스템 종료, 로그아웃 또는 휴지통 비우기 전 확인 창을 건너뛸 수 있습니다.
+- Gonavo를 다시 시작하지 않아도 즉시 적용되며, 잠금과 절전은 기존처럼 확인 없이 바로 실행됩니다.
+
+### Español
+
+Se añadió una opción en Configuración para omitir la confirmación al ejecutar acciones del sistema.
+
+- Se agregó un interruptor de Acciones del sistema en Configuración > General (`confirm_actions` en `settings.ini`, activado por defecto) para omitir la confirmación antes de reiniciar, apagar, cerrar sesión o vaciar la Papelera.
+- El cambio se aplica al instante sin reiniciar Gonavo; Bloquear y Suspender siguen ejecutándose directamente sin confirmación.
+
+### Français
+
+Ajout d’une option dans les Paramètres pour désactiver la confirmation lors de l’exécution des actions système.
+
+- Ajout d’un commutateur Actions système dans Paramètres > Général (`confirm_actions` dans `settings.ini`, activé par défaut) permettant d’ignorer la confirmation avant de redémarrer, d’éteindre, de se déconnecter ou de vider la corbeille.
+- Le réglage s’applique immédiatement sans redémarrer Gonavo ; Verrouiller et Veille continuent de s’exécuter directement sans confirmation.
+
+### Deutsch
+
+In den Einstellungen lässt sich die Rückfrage vor Systemaktionen nun optional abschalten.
+
+- Unter Einstellungen > Allgemein gibt es einen Schalter für Systemaktionen (`confirm_actions` in `settings.ini`, standardmäßig aktiviert), um die Bestätigung vor Neustart, Herunterfahren, Abmelden oder dem Leeren des Papierkorbs zu überspringen.
+- Die Änderung wirkt sofort ohne Neustart von Gonavo; Sperren und Energie sparen werden weiterhin direkt ohne Rückfrage ausgeführt.
+
 ## v0.2.36
 
 ### Tiếng Việt

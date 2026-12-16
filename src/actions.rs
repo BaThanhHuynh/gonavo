@@ -6,7 +6,7 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::Power::SetSuspendState;
 use windows_sys::Win32::System::Shutdown::LockWorkStation;
-use windows_sys::Win32::UI::Shell::{SHEmptyRecycleBinW, ShellExecuteW};
+use windows_sys::Win32::UI::Shell::{SHERB_NOCONFIRMATION, SHEmptyRecycleBinW, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_YESNO, MessageBoxW, SW_SHOWNORMAL,
 };
@@ -436,21 +436,33 @@ fn shell(hwnd: HWND, file: &str, parameters: &str) -> bool {
     result as isize > 32
 }
 
-pub fn run(hwnd: HWND, target: &str, lang: Language) -> bool {
+fn needs_confirmation(command: &str, confirm_actions: bool) -> bool {
+    confirm_actions && matches!(command, "restart" | "shutdown" | "signout")
+}
+
+fn empty_bin_flags(confirm_actions: bool) -> u32 {
+    if confirm_actions {
+        0
+    } else {
+        SHERB_NOCONFIRMATION
+    }
+}
+
+pub fn run(hwnd: HWND, target: &str, lang: Language, confirm_actions: bool) -> bool {
     let Some(command) = target.strip_prefix(COMMAND_PREFIX) else {
         return shell(hwnd, target, "");
     };
     let text = strings(lang);
+    let allowed =
+        |prompt: &str| !needs_confirmation(command, confirm_actions) || confirm(hwnd, prompt);
     match command {
         "lock" => unsafe { LockWorkStation() != 0 },
         "sleep" => unsafe { SetSuspendState(false, false, false) },
-        "restart" => !confirm(hwnd, text.confirm_restart) || shell(hwnd, "shutdown.exe", "/r /t 0"),
-        "shutdown" => {
-            !confirm(hwnd, text.confirm_shutdown) || shell(hwnd, "shutdown.exe", "/s /t 0")
-        }
-        "signout" => !confirm(hwnd, text.confirm_signout) || shell(hwnd, "shutdown.exe", "/l"),
+        "restart" => !allowed(text.confirm_restart) || shell(hwnd, "shutdown.exe", "/r /t 0"),
+        "shutdown" => !allowed(text.confirm_shutdown) || shell(hwnd, "shutdown.exe", "/s /t 0"),
+        "signout" => !allowed(text.confirm_signout) || shell(hwnd, "shutdown.exe", "/l"),
         "empty-bin" => {
-            unsafe { SHEmptyRecycleBinW(null_mut(), null(), 0) };
+            unsafe { SHEmptyRecycleBinW(null_mut(), null(), empty_bin_flags(confirm_actions)) };
             true
         }
         _ => false,
@@ -490,5 +502,19 @@ mod tests {
         );
         assert!(names("dark mode").contains(&"Màu sắc và chế độ tối".to_owned()));
         assert!(names("bluetooth").contains(&"Bluetooth và thiết bị".to_owned()));
+    }
+
+    #[test]
+    fn confirmation_toggle_controls_destructive_commands_only() {
+        for command in ["restart", "shutdown", "signout"] {
+            assert!(needs_confirmation(command, true));
+            assert!(!needs_confirmation(command, false));
+        }
+        for command in ["lock", "sleep", "empty-bin"] {
+            assert!(!needs_confirmation(command, true));
+            assert!(!needs_confirmation(command, false));
+        }
+        assert_eq!(empty_bin_flags(true), 0);
+        assert_eq!(empty_bin_flags(false), SHERB_NOCONFIRMATION);
     }
 }

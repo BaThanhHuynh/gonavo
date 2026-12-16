@@ -3027,7 +3027,8 @@ impl Ui {
                     return;
                 }
                 let query = self.items_query.borrow().clone();
-                if open_target(self.hwnd.get(), &item, self.lang.get()) {
+                let confirm_actions = self.settings.borrow().confirm_actions;
+                if open_target(self.hwnd.get(), &item, self.lang.get(), confirm_actions) {
                     if item.kind == Kind::Application {
                         let target = item.target.clone();
                         thread::spawn(move || usage::record(&target));
@@ -5172,12 +5173,12 @@ fn reveal_target(hwnd: HWND, target: &Path) -> bool {
     }
 }
 
-fn open_target(hwnd: HWND, item: &Candidate, lang: Language) -> bool {
+fn open_target(hwnd: HWND, item: &Candidate, lang: Language, confirm_actions: bool) -> bool {
     if item.kind == Kind::Calc {
         return copy_to_clipboard(hwnd, &item.target.to_string_lossy());
     }
     if item.kind == Kind::Action {
-        return crate::actions::run(hwnd, &item.target.to_string_lossy(), lang);
+        return crate::actions::run(hwnd, &item.target.to_string_lossy(), lang, confirm_actions);
     }
     let elevated = crate::pipe::process_elevated().unwrap_or(false);
     if item.kind == Kind::Directory {

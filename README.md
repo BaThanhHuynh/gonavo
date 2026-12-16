@@ -93,7 +93,7 @@ Press `Alt+Space`, type, and press `Enter` to open the top result. With an empty
 | Actions | `Ctrl+3` | Lock, sleep, restart, shut down, sign out, screenshot, Recycle Bin, Windows Settings pages and admin tools |
 | Clipboard | `Ctrl+4` | Windows clipboard history, the same list as `Win+V` |
 
-Restart, shut down and sign out ask for confirmation first. Actions also appear in normal search results.
+Restart, shut down, sign out and Empty Recycle Bin ask for confirmation by default (configurable in Settings > General); lock and sleep run immediately. Actions also appear in normal search results.
 
 ### What you can type
 
@@ -143,7 +143,7 @@ Right-click a result, or press `Shift+F10`, for Open file location, Copy, Copy p
 
 Open Settings with `Ctrl+,` or from the tray icon.
 
-- General: the shortcut that opens Gonavo, the interface language, the look, and starting at Windows sign-in. The look can be Liquid Glass (the default), Standard Glass, Light Glass, or Lite, which turns blur off for longer battery life and low-end graphics.
+- General: the shortcut that opens Gonavo, the interface language, the look, starting at Windows sign-in, and whether system actions ask for confirmation. The look can be Liquid Glass (the default), Standard Glass, Light Glass, or Lite, which turns blur off for longer battery life and low-end graphics.
 - Search: the drives to search, web search suggestions, and the status of the indexing service.
 - Updates: automatic update checks, the newest release and its release notes.
 
