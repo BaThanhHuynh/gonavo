@@ -216,7 +216,7 @@ flowchart LR
 - The service scans the Master File Table of every fixed NTFS drive when it starts, then applies changes from the USN journal, so the index stays current without rescanning. A file with several hard links is listed under each of its names.
 - The search window and the `gonavo query` command run under your own account and send queries to the service over a named pipe. The service impersonates the caller and returns only the files that account is allowed to see.
 - Apps come from the Start menu and the Windows apps folder, so app search works even when the service is not running.
-- The interface is drawn with Direct2D and DirectWrite over a Windows.UI.Composition backdrop, with a Direct3D 11 refracting glass lens for Liquid Glass on hardware GPUs. Without backdrop blur or a hardware GPU, it falls back to Composition blur, plain translucent colors and software rendering (WARP). Release builds link the C runtime statically, so no runtime needs to be installed.
+- The interface is drawn with Direct2D and DirectWrite over a Windows.UI.Composition backdrop. Without backdrop blur or a hardware GPU, it falls back to plain translucent colors and software rendering (WARP). Release builds link the C runtime statically, so no runtime needs to be installed.
 
 Source layout, all under `src/`:
 
@@ -226,7 +226,7 @@ Source layout, all under `src/`:
 | Service and command line | `service.rs`, `broker.rs`, `pipe.rs`, `visibility.rs` (permission check), `cli.rs` (`gonavo query`) |
 | Search window | `launcher_window.rs`, `launcher.rs`, `drag.rs`, `usage.rs`, `menu.rs`, `shell.rs`, `icons.rs` |
 | Built-in tools | `calc.rs`, `content.rs`, `web.rs`, `bookmarks.rs`, `actions.rs` |
-| Look | `glass.rs`, `lens.rs`, `lens.hlsl`, `symbols.rs`, `icon_art.rs`, `logo.rs` |
+| Look | `glass.rs`, `symbols.rs`, `icon_art.rs`, `logo.rs` |
 | Settings, updates and languages | `settings.rs`, `settings_window.rs`, `update.rs`, `notes.rs`, `json.rs`, `i18n.rs` |
 | Entry points | `lib.rs`, `main.rs` (command line and service), `bin/gonavo-launcher.rs` (search window without a console) |
 
@@ -373,5 +373,3 @@ Release binaries are built only by the [release workflow](.github/workflows/rele
 ## License
 
 Gonavo is free software under the [GNU General Public License v3.0](LICENSE) (`GPL-3.0-only`). You may use, study, change and share it. If you distribute a modified version, it must stay under GPL-3.0 and keep the copyright notice: Copyright (c) 2026 Hoàng Việt Quang (qivarnq3g).
-
-The Liquid Glass shader optics in `src/lens.rs` and `src/lens.hlsl` are adapted from [bilalgursen/liquid-glass](https://github.com/bilalgursen/liquid-glass) (MIT License, Copyright (c) 2026 Bilal Abdullah Gürşen).

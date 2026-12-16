@@ -7,88 +7,6 @@ use std::process::Command;
 #[path = "src/icon_art.rs"]
 mod icon_art;
 
-#[cfg(windows)]
-mod shaders {
-    use std::ffi::c_void;
-    use std::path::Path;
-    use std::ptr::{null, null_mut};
-
-    #[repr(C)]
-    struct BlobVtbl {
-        query_interface: usize,
-        add_ref: usize,
-        release: unsafe extern "system" fn(*mut c_void) -> u32,
-        get_buffer_pointer: unsafe extern "system" fn(*mut c_void) -> *mut c_void,
-        get_buffer_size: unsafe extern "system" fn(*mut c_void) -> usize,
-    }
-
-    #[link(name = "d3dcompiler_47", kind = "raw-dylib")]
-    unsafe extern "system" {
-        fn D3DCompile(
-            data: *const c_void,
-            size: usize,
-            name: *const u8,
-            defines: *const c_void,
-            include: *const c_void,
-            entry: *const u8,
-            target: *const u8,
-            flags1: u32,
-            flags2: u32,
-            code: *mut *mut c_void,
-            errors: *mut *mut c_void,
-        ) -> i32;
-    }
-
-    const OPTIMIZATION_LEVEL3: u32 = 1 << 15;
-
-    unsafe fn take(blob: *mut c_void) -> Vec<u8> {
-        let vtbl = unsafe { &**(blob as *const *const BlobVtbl) };
-        let bytes = unsafe {
-            std::slice::from_raw_parts(
-                (vtbl.get_buffer_pointer)(blob) as *const u8,
-                (vtbl.get_buffer_size)(blob),
-            )
-        }
-        .to_vec();
-        unsafe { (vtbl.release)(blob) };
-        bytes
-    }
-
-    pub fn compile(source: &Path, out: &Path, entry: &str, target: &str) {
-        let text = std::fs::read(source).expect("read shader");
-        let entry = format!("{entry}\0");
-        let target = format!("{target}\0");
-        let mut code = null_mut();
-        let mut errors = null_mut();
-        let result = unsafe {
-            D3DCompile(
-                text.as_ptr().cast(),
-                text.len(),
-                c"lens.hlsl".as_ptr().cast(),
-                null(),
-                null(),
-                entry.as_ptr(),
-                target.as_ptr(),
-                OPTIMIZATION_LEVEL3,
-                0,
-                &mut code,
-                &mut errors,
-            )
-        };
-        let messages = if errors.is_null() {
-            Vec::new()
-        } else {
-            unsafe { take(errors) }
-        };
-        assert!(
-            result >= 0 && !code.is_null(),
-            "D3DCompile {entry} failed ({result:#x}): {}",
-            String::from_utf8_lossy(&messages)
-        );
-        std::fs::write(out, unsafe { take(code) }).expect("write shader");
-    }
-}
-
 fn find_rc() -> Option<PathBuf> {
     if let Ok(path) = env::var("RC") {
         let candidate = PathBuf::from(path);
@@ -177,7 +95,6 @@ fn compile_resource(rc_exe: &Path, out_dir: &Path, bin: &str, content: &str) {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/icon_art.rs");
-    println!("cargo:rerun-if-changed=src/lens.hlsl");
     println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -189,14 +106,6 @@ fn main() {
         );
     }
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-    #[cfg(windows)]
-    {
-        let source = Path::new(&env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
-            .join("src")
-            .join("lens.hlsl");
-        shaders::compile(&source, &out_dir.join("lens.vs"), "vs_main", "vs_4_0");
-        shaders::compile(&source, &out_dir.join("lens.ps"), "ps_main", "ps_4_0");
-    }
     let ico_path = out_dir.join("gonavo.ico");
     fs::write(&ico_path, icon_art::ico()).expect("write gonavo.ico");
     let Some(rc_exe) = find_rc() else {

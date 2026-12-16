@@ -14,7 +14,6 @@ pub mod icons;
 pub mod json;
 pub mod launcher;
 pub mod launcher_window;
-pub mod lens;
 pub mod logo;
 pub mod menu;
 pub mod notes;

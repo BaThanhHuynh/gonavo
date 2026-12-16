@@ -12,7 +12,6 @@ use crate::i18n::{
 };
 use crate::icons::{self, Image, Request, Source};
 use crate::launcher::{self, Candidate, Hotkey, Kind};
-use crate::lens::{self, Pane};
 use crate::pipe::wide;
 use crate::settings::{GlassStyle, Settings};
 use crate::settings_window;
@@ -149,11 +148,6 @@ const CELL_W: f32 = (WIDTH - GRID_PAD * 2.0) / COLUMNS as f32;
 const CELL_H: f32 = 102.0;
 const APP_ICON: f32 = 64.0;
 const RULE_GAP: f32 = 15.0;
-const LIGHT_FROST: f32 = 4.0;
-const MELT: f32 = 12.0;
-const BUD: f32 = 26.0;
-const BUD_MELT: f32 = 48.0;
-const ARRIVE_ZOOM: f32 = 0.97;
 const RECENT_LIMIT: usize = 40;
 const RECENT_TTL: Duration = Duration::from_secs(5);
 const APPS_TTL: Duration = Duration::from_secs(60);
@@ -329,18 +323,6 @@ enum Icon {
     Missing,
 }
 
-#[derive(Clone, Copy, Default)]
-struct Optics {
-    refract: f32,
-    band: f32,
-    bar_frost: f32,
-    panel_frost: f32,
-    magnify: f32,
-    split: f32,
-    sheen: f32,
-    tint: f32,
-}
-
 #[derive(Clone, Copy)]
 struct Theme {
     glass: bool,
@@ -362,7 +344,6 @@ struct Theme {
     accent: D2D1_COLOR_F,
     chip: D2D1_COLOR_F,
     tile: D2D1_COLOR_F,
-    optics: Optics,
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -419,10 +400,6 @@ struct Ui {
     chip_rects: RefCell<Vec<D2D_RECT_F>>,
     selected: Cell<usize>,
     highlight: Cell<Option<D2D_RECT_F>>,
-    highlight_speed: Cell<[f32; 4]>,
-    sheet: Cell<Option<Spring>>,
-    melt: Cell<Spring>,
-    still: Cell<bool>,
     mode: Cell<Mode>,
     slots: RefCell<Vec<(Slot, D2D_RECT_F)>>,
     content: Cell<f32>,
@@ -574,10 +551,6 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         chip_rects: RefCell::new(Vec::new()),
         selected: Cell::new(0),
         highlight: Cell::new(None),
-        highlight_speed: Cell::new([0.0; 4]),
-        sheet: Cell::new(None),
-        melt: Cell::new(Spring::at(MELT)),
-        still: Cell::new(reduced_motion()),
         mode: Cell::new(Mode::Search),
         slots: RefCell::new(Vec::new()),
         content: Cell::new(0.0),
@@ -674,9 +647,6 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         scene_result = Scene::new(windows::Win32::Foundation::HWND(hwnd), width, height, 2);
     }
     let scene = scene_result.map_err(io::Error::other)?;
-    if uses_lens(ui.theme.get()) {
-        scene.enable_lens();
-    }
     ui.scene.replace(Some(scene));
     ui.icon_channel.replace(Some(icons::spawn(hwnd, ICON_DONE)));
     ui.add_tray();
@@ -1004,16 +974,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
             _ => {}
         },
         WM_SETTINGCHANGE | WM_THEMECHANGED => {
-            let next_theme = theme(ui.settings.borrow().glass_style);
-            ui.theme.set(next_theme);
-            ui.still.set(reduced_motion());
-            if !uses_lens(next_theme) {
-                ui.forget_backdrop();
-            }
+            ui.theme.set(theme(ui.settings.borrow().glass_style));
             ui.invalidate();
         }
         WM_DESTROY => unsafe {
-            ui.forget_backdrop();
             UnregisterHotKey(hwnd, ID_HOTKEY);
             ui.remove_tray();
             PostQuitMessage(0);
@@ -1261,102 +1225,6 @@ impl Ui {
             )
         };
         self.invalidate();
-    }
-
-    fn forget_backdrop(&self) {
-        if let Some(scene) = self.scene.borrow().as_ref() {
-            scene.release_backdrop();
-        }
-    }
-
-    fn capture_backdrop(&self) -> bool {
-        let theme = self.theme.get();
-        if !uses_lens(theme) {
-            return false;
-        }
-        let enabled = self.scene.borrow().as_ref().is_some_and(Scene::enable_lens);
-        if !enabled {
-            return false;
-        }
-        let mut window = RECT::default();
-        unsafe { GetWindowRect(self.hwnd.get(), &mut window) };
-        let (left, top, width, height) = (
-            window.left,
-            window.top,
-            window.right - window.left,
-            window.bottom - window.top,
-        );
-        let Some(backdrop) = lens::capture(left, top, width, height) else {
-            return false;
-        };
-        self.luminance.set(backdrop.luminance);
-        let scale = self.scale();
-        let heavy = theme.blur * scale;
-        self.scene
-            .borrow()
-            .as_ref()
-            .is_some_and(|scene| scene.set_backdrop(&backdrop, LIGHT_FROST * scale, heavy))
-    }
-
-    fn glass_frame(
-        &self,
-        theme: Theme,
-        tint: D2D1_COLOR_F,
-        bottom: f32,
-        alpha: f32,
-        pointer: Option<(f32, f32)>,
-    ) -> lens::Frame {
-        let scale = self.scale();
-        let optics = theme.optics;
-        let mix = |a: f32, b: f32| (a + b) * 0.5;
-        let bar = Pane {
-            left: 0.0,
-            top: 0.0,
-            width: WIDTH * scale,
-            height: BAR * scale,
-            radius: BAR / 2.0 * scale,
-            melt: 0.0,
-            opacity: 1.0,
-            band: optics.band * scale,
-            refract: optics.refract * scale,
-            frost: optics.bar_frost,
-            magnify: optics.magnify,
-            rim: theme.rim_strength,
-            tint: D2D1_COLOR_F {
-                r: mix(theme.bar_top.r, theme.bar_bottom.r),
-                g: mix(theme.bar_top.g, theme.bar_bottom.g),
-                b: mix(theme.bar_top.b, theme.bar_bottom.b),
-                a: tint.a * optics.tint,
-            },
-        };
-        let mut panes = vec![bar];
-        if self.panel_visible() && alpha > 0.0 {
-            panes.push(Pane {
-                top: PANEL_TOP * scale,
-                height: (bottom - PANEL_TOP).max(0.0) * scale,
-                radius: PANEL_RADIUS.min((bottom - PANEL_TOP).max(0.0) / 2.0) * scale,
-                melt: self.melt.get().x.max(0.0) * scale,
-                opacity: alpha,
-                refract: optics.refract * 1.1 * scale,
-                frost: optics.panel_frost,
-                magnify: optics.magnify * 0.5,
-                tint: D2D1_COLOR_F {
-                    a: tint.a * optics.tint,
-                    ..tint
-                },
-                ..bar
-            });
-        }
-        lens::Frame {
-            panes,
-            pointer: pointer.map(|(x, y)| (x * scale, y * scale)),
-            dark: theme.dark,
-            scale,
-            split: optics.split,
-            vibrance: theme.vibrance.min(1.45),
-            sheen: optics.sheen,
-            rim_width: 1.4,
-        }
     }
 
     fn measure_backdrop(&self) {
@@ -1618,12 +1486,8 @@ impl Ui {
         self.settings.replace(settings);
         let next_theme = theme(style);
         self.theme.set(next_theme);
-        self.still.set(reduced_motion());
         if !next_theme.liquid {
             self.cursor.set(None);
-        }
-        if !uses_lens(next_theme) {
-            self.forget_backdrop();
         }
         if lang_changed {
             self.lang.set(next_lang);
@@ -1707,25 +1571,10 @@ impl Ui {
         unsafe { KillTimer(hwnd, IDLE_TRIM_TIMER) };
         self.maybe_refresh_apps();
         self.maybe_refresh_bookmarks();
-        let next_theme = theme(self.settings.borrow().glass_style);
-        self.theme.set(next_theme);
-        self.still.set(reduced_motion());
-        let mut before = RECT::default();
-        unsafe { GetWindowRect(hwnd, &mut before) };
+        self.theme.set(theme(self.settings.borrow().glass_style));
         self.place();
-        let mut after = RECT::default();
-        unsafe { GetWindowRect(hwnd, &mut after) };
         if unsafe { IsWindowVisible(hwnd) } == 0 {
-            self.forget_backdrop();
-            self.sheet.set(None);
-            if !self.capture_backdrop() {
-                self.measure_backdrop();
-            }
-        } else if !uses_lens(next_theme)
-            || (before.left, before.top, before.right, before.bottom)
-                != (after.left, after.top, after.right, after.bottom)
-        {
-            self.forget_backdrop();
+            self.measure_backdrop();
         }
         self.presence.set(Presence::Opening(Instant::now()));
         unsafe {
@@ -1772,7 +1621,6 @@ impl Ui {
             KillTimer(hwnd, CARET_TIMER);
             KillTimer(hwnd, WEB_DEBOUNCE_TIMER);
         }
-        self.forget_backdrop();
         self.web_pending.borrow_mut().take();
         self.cursor.set(None);
         self.settings_hover.set(false);
@@ -1800,9 +1648,6 @@ impl Ui {
             KillTimer(hwnd, CARET_TIMER);
             KillTimer(hwnd, WEB_DEBOUNCE_TIMER);
             ShowWindow(hwnd, SW_HIDE);
-        }
-        self.forget_backdrop();
-        unsafe {
             SetTimer(hwnd, IDLE_TRIM_TIMER, IDLE_TRIM_MS, None);
         }
         self.web_pending.borrow_mut().take();
@@ -1849,7 +1694,6 @@ impl Ui {
             icons.shrink_to_fit();
         }
         if let Some(scene) = self.scene.borrow().as_ref() {
-            scene.release_backdrop();
             scene.trim();
         }
         broker::compact_heap();
@@ -2031,7 +1875,6 @@ impl Ui {
                     ShowWindow(hwnd, SW_HIDE);
                     SetTimer(hwnd, CLIPBOARD_TIMER, 30, None);
                 }
-                self.forget_backdrop();
                 self.presence.set(Presence::Hidden);
                 self.clipboard_wait.set(0);
                 return;
@@ -2488,13 +2331,6 @@ impl Ui {
         self.content.get()
     }
 
-    fn sheet_bottom(&self) -> f32 {
-        let bottom = self.panel_bottom();
-        self.sheet
-            .get()
-            .map_or(bottom, |sheet| sheet.x.clamp(PANEL_TOP + 1.0, HEIGHT))
-    }
-
     fn panel_bottom(&self) -> f32 {
         let top = self.list_top();
         top + (LIST_MAX - (top - BAR - 1.0)).min(self.content_height())
@@ -2624,36 +2460,23 @@ impl Ui {
             }
         };
         let mut moving = false;
-        let still = self.still.get();
         match self.slot(self.selected.get()) {
             Some((slot, area)) if self.highlight_visible() => {
                 let target = slot.highlight(area);
                 let current = self.highlight.get().unwrap_or(target);
-                let speed = self.highlight_speed.get();
-                let mut edges = [
-                    (current.left, target.left),
-                    (current.top, target.top),
-                    (current.right, target.right),
-                    (current.bottom, target.bottom),
-                ]
-                .map(|(x, target)| (Spring { x, v: 0.0 }, target));
-                for (index, (spring, target)) in edges.iter_mut().enumerate() {
-                    spring.v = speed[index];
-                    moving |= spring.toward(*target, TRAVEL, dt, still);
-                }
-                self.highlight_speed.set(edges.map(|(spring, _)| spring.v));
-                let [left, top, right, bottom] = edges.map(|(spring, _)| spring.x);
+                let (left, a) = ease_to(current.left, target.left, 0.05);
+                let (top, b) = ease_to(current.top, target.top, 0.05);
+                let (right, c) = ease_to(current.right, target.right, 0.05);
+                let (bottom, d) = ease_to(current.bottom, target.bottom, 0.05);
                 self.highlight.set(Some(D2D_RECT_F {
                     left,
                     top,
                     right,
                     bottom,
                 }));
+                moving |= a || b || c || d;
             }
-            _ => {
-                self.highlight.set(None);
-                self.highlight_speed.set([0.0; 4]);
-            }
+            _ => self.highlight.set(None),
         }
         let (scroll, c) = ease_to(self.scroll_now.get(), self.scroll.get(), 0.06);
         self.scroll_now.set(scroll);
@@ -2661,23 +2484,9 @@ impl Ui {
         if let Some(start) = self.panel_in.get() {
             moving |= now < start + Duration::from_millis(160);
         }
-        if self.panel_visible() && self.panel_alpha() > 0.0 {
-            let target = self.panel_bottom();
-            let mut sheet = self.sheet.get().unwrap_or_else(|| {
-                self.melt.set(Spring::at(BUD_MELT));
-                Spring::at((PANEL_TOP + BUD).min(target))
-            });
-            moving |= sheet.toward(target, GROW, dt, still);
-            self.sheet.set(Some(sheet));
-            let mut melt = self.melt.get();
-            moving |= melt.toward(MELT, SETTLE, dt, still);
-            self.melt.set(melt);
-        } else {
-            self.sheet.set(None);
-        }
         match self.presence.get() {
             Presence::Opening(at) => {
-                if at.elapsed() >= Duration::from_millis(ARRIVE_MS) {
+                if at.elapsed() >= Duration::from_millis(300) {
                     self.presence.set(Presence::Open);
                 } else {
                     moving = true;
@@ -2687,7 +2496,6 @@ impl Ui {
                 if at.elapsed() >= Duration::from_millis(100) {
                     self.presence.set(Presence::Hidden);
                     unsafe { ShowWindow(self.hwnd.get(), SW_HIDE) };
-                    self.forget_backdrop();
                     return false;
                 }
                 moving = true;
@@ -2703,12 +2511,8 @@ impl Ui {
             Presence::Open => (1.0, 1.0),
             Presence::Opening(at) => {
                 let t = at.elapsed().as_secs_f32();
-                let fade = 1.0 - (1.0 - (t / 0.09).min(1.0)).powi(3);
-                if self.still.get() {
-                    (fade, 1.0)
-                } else {
-                    (fade, ARRIVE.settle(ARRIVE_ZOOM, 1.0, t).min(1.0))
-                }
+                let fade = 1.0 - (1.0 - (t / 0.08).min(1.0)).powi(3);
+                (fade, 0.98 + 0.02 * out_expo((t / 0.30).min(1.0)))
             }
             Presence::Closing(at) => {
                 let u = (at.elapsed().as_secs_f32() / 0.10).min(1.0);
@@ -3345,7 +3149,7 @@ impl Ui {
         let scale = self.scale();
         let panel = self.panel_visible();
         let alpha = self.panel_alpha();
-        let bottom = self.sheet_bottom();
+        let bottom = self.panel_bottom();
         let mut tint = theme.panel;
         if theme.glass {
             let lum = self.luminance.get();
@@ -3358,11 +3162,8 @@ impl Ui {
             };
         }
         let (fade, zoom) = self.presence();
-        let refracting =
-            uses_lens(theme) && self.scene.borrow().as_ref().is_some_and(Scene::refracts);
-        let sheet_radius = PANEL_RADIUS.min((bottom - PANEL_TOP).max(0.0) / 2.0);
         if let Some(scene) = self.scene.borrow_mut().as_mut() {
-            if theme.glass && !refracting {
+            if theme.glass {
                 let _ = scene.set_frost(theme.blur, theme.vibrance);
             }
             let bar = Shape {
@@ -3376,12 +3177,11 @@ impl Ui {
                 left: 0.0,
                 top: PANEL_TOP * scale,
                 width: WIDTH * scale,
-                height: (bottom - PANEL_TOP).max(0.0) * scale,
-                radius: sheet_radius * scale,
+                height: (bottom - PANEL_TOP) * scale,
+                radius: PANEL_RADIUS * scale,
             };
-            let composed = theme.glass && !refracting;
-            let _ = scene.set_glass(0, composed.then_some(bar));
-            let _ = scene.set_glass(1, (composed && panel).then_some(sheet));
+            let _ = scene.set_glass(0, theme.glass.then_some(bar));
+            let _ = scene.set_glass(1, (theme.glass && panel).then_some(sheet));
             let _ = scene.set_tint(0, tint);
             let _ = scene.set_tint(1, tint);
             let _ = scene.set_opacity(1, alpha);
@@ -3426,23 +3226,20 @@ impl Ui {
         } else {
             None
         };
-        let glass = refracting.then(|| self.glass_frame(theme, tint, bottom, alpha, pointer));
-        let result = scene.draw(scale, glass.as_ref(), |context| {
+        let result = scene.draw(scale, |context| {
             unsafe { context.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) };
             let painter = Painter::new(context, theme)?;
             let bar = rect(0.0, 0.0, WIDTH, BAR);
             if !theme.glass {
                 painter.round(bar, BAR / 2.0, theme.bar_top)?;
             }
-            if !refracting {
-                let fill = painter.gradient(
-                    (0.0, 0.0),
-                    (0.0, BAR),
-                    &[(0.0, theme.bar_top), (1.0, theme.bar_bottom)],
-                )?;
-                painter.round_with(bar, BAR / 2.0, &fill);
-            }
-            if theme.liquid && !refracting {
+            let fill = painter.gradient(
+                (0.0, 0.0),
+                (0.0, BAR),
+                &[(0.0, theme.bar_top), (1.0, theme.bar_bottom)],
+            )?;
+            painter.round_with(bar, BAR / 2.0, &fill);
+            if theme.liquid {
                 let sheen = painter.gradient(
                     (0.0, 0.0),
                     (0.0, BAR),
@@ -3455,17 +3252,17 @@ impl Ui {
                 )?;
                 painter.round_with(bar, BAR / 2.0, &sheen);
             }
-            if theme.rim_strength > 0.0 && !refracting {
+            if theme.rim_strength > 0.0 {
                 painter.rim(bar, BAR / 2.0, theme.rim_strength, pointer)?;
             }
             self.draw_field(&painter)?;
             if panel && alpha > 0.0 {
                 painter.push_opacity(alpha, None);
-                let sheet = rect(0.0, PANEL_TOP, WIDTH, (bottom - PANEL_TOP).max(0.0));
+                let sheet = rect(0.0, PANEL_TOP, WIDTH, bottom - PANEL_TOP);
                 if !theme.glass {
-                    painter.round(sheet, sheet_radius, theme.panel)?;
+                    painter.round(sheet, PANEL_RADIUS, theme.panel)?;
                 }
-                if theme.liquid && !refracting {
+                if theme.liquid {
                     let sheen = painter.gradient(
                         (0.0, sheet.top),
                         (0.0, sheet.bottom),
@@ -3476,19 +3273,15 @@ impl Ui {
                             (1.0, color(1.0, 1.0, 1.0, 0.0)),
                         ],
                     )?;
-                    painter.round_with(sheet, sheet_radius, &sheen);
+                    painter.round_with(sheet, PANEL_RADIUS, &sheen);
                 }
-                if theme.rim_strength > 0.0 && !refracting {
-                    painter.rim(sheet, sheet_radius, theme.rim_strength, pointer)?;
+                if theme.rim_strength > 0.0 {
+                    painter.rim(sheet, PANEL_RADIUS, theme.rim_strength, pointer)?;
                 }
-                if bottom > PANEL_TOP {
-                    painter.clip_aliased(sheet);
-                    if chips {
-                        self.draw_chips(&painter)?;
-                    }
-                    self.draw_rows(&painter, &keys, bottom)?;
-                    painter.unclip();
+                if chips {
+                    self.draw_chips(&painter)?;
                 }
+                self.draw_rows(&painter, &keys, bottom)?;
                 painter.pop();
             }
             Ok(())
@@ -3846,9 +3639,6 @@ impl Ui {
         let text = strings(self.lang.get());
         let theme = painter.theme;
         let top = self.list_top();
-        if bottom - 1.0 <= top {
-            return Ok(());
-        }
         painter.clip_aliased(rect(0.0, top, WIDTH, bottom - 1.0 - top));
         let scroll = self.scroll_now.get();
         let edge = scroll > 0.5;
@@ -4323,86 +4113,6 @@ fn rect(left: f32, top: f32, width: f32, height: f32) -> D2D_RECT_F {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Motion {
-    period: f32,
-    damping: f32,
-}
-
-const TRAVEL: Motion = Motion {
-    period: 0.30,
-    damping: 0.78,
-};
-const GROW: Motion = Motion {
-    period: 0.34,
-    damping: 0.86,
-};
-const SETTLE: Motion = Motion {
-    period: 0.42,
-    damping: 0.9,
-};
-const ARRIVE: Motion = Motion {
-    period: 0.28,
-    damping: 0.94,
-};
-const ARRIVE_MS: u64 = 320;
-
-impl Motion {
-    fn settle(self, from: f32, to: f32, t: f32) -> f32 {
-        let omega = std::f32::consts::TAU / self.period;
-        let zeta = self.damping.clamp(0.05, 0.999);
-        let damped = omega * (1.0 - zeta * zeta).sqrt();
-        let decay = (-zeta * omega * t).exp();
-        to + (from - to) * decay * ((damped * t).cos() + zeta * omega / damped * (damped * t).sin())
-    }
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Debug)]
-struct Spring {
-    x: f32,
-    v: f32,
-}
-
-impl Spring {
-    fn at(x: f32) -> Self {
-        Self { x, v: 0.0 }
-    }
-
-    fn toward(&mut self, target: f32, motion: Motion, dt: f32, still: bool) -> bool {
-        if still {
-            *self = Self::at(target);
-            return false;
-        }
-        let omega = std::f32::consts::TAU / motion.period;
-        let mut left = dt.max(0.0);
-        while left > 0.0 {
-            let h = left.min(1.0 / 240.0);
-            let pull = -omega * omega * (self.x - target) - 2.0 * motion.damping * omega * self.v;
-            self.v += pull * h;
-            self.x += self.v * h;
-            left -= h;
-        }
-        if (self.x - target).abs() < 0.2 && self.v.abs() < 2.0 {
-            *self = Self::at(target);
-            return false;
-        }
-        true
-    }
-}
-
-fn reduced_motion() -> bool {
-    let mut animate: i32 = 1;
-    let read = unsafe {
-        SystemParametersInfoW(
-            SPI_GETCLIENTAREAANIMATION,
-            0,
-            (&mut animate as *mut i32).cast(),
-            0,
-        )
-    };
-    read != 0 && animate == 0
-}
-
 fn ease(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     1.0 - (1.0 - t).powi(3)
@@ -4636,10 +4346,6 @@ fn system_color(index: SYS_COLOR_INDEX) -> D2D1_COLOR_F {
     )
 }
 
-fn uses_lens(theme: Theme) -> bool {
-    theme.glass && theme.liquid
-}
-
 fn theme(style: GlassStyle) -> Theme {
     let mut contrast = HIGHCONTRASTW {
         cbSize: size_of::<HIGHCONTRASTW>() as u32,
@@ -4677,7 +4383,6 @@ fn theme(style: GlassStyle) -> Theme {
             accent: system_color(COLOR_HIGHLIGHT),
             chip: system_color(COLOR_BTNFACE),
             tile: system_color(COLOR_BTNFACE),
-            optics: Optics::default(),
         };
     }
     let white = |a| color(1.0, 1.0, 1.0, a);
@@ -4702,7 +4407,6 @@ fn theme(style: GlassStyle) -> Theme {
             accent: color(0.04, 0.45, 0.96, 1.0),
             chip: white(0.07),
             tile: white(0.08),
-            optics: Optics::default(),
         },
         GlassStyle::Liquid => Theme {
             glass: true,
@@ -4724,16 +4428,6 @@ fn theme(style: GlassStyle) -> Theme {
             accent: color(0.08, 0.52, 1.0, 1.0),
             chip: white(0.10),
             tile: white(0.11),
-            optics: Optics {
-                refract: 12.0,
-                band: 20.0,
-                bar_frost: 1.0,
-                panel_frost: 1.45,
-                magnify: 0.06,
-                split: 0.08,
-                sheen: 1.0,
-                tint: 0.85,
-            },
         },
         GlassStyle::Light => Theme {
             glass: true,
@@ -4755,7 +4449,6 @@ fn theme(style: GlassStyle) -> Theme {
             accent: color(0.04, 0.45, 0.96, 1.0),
             chip: color(0.0, 0.0, 0.0, 0.06),
             tile: color(0.0, 0.0, 0.0, 0.07),
-            optics: Optics::default(),
         },
         GlassStyle::Lite => Theme {
             glass: false,
@@ -4777,7 +4470,6 @@ fn theme(style: GlassStyle) -> Theme {
             accent: color(0.04, 0.45, 0.96, 1.0),
             chip: white(0.08),
             tile: white(0.09),
-            optics: Optics::default(),
         },
     }
 }
@@ -5741,30 +5433,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn lens_scope_and_spring_motion_stay_within_window_bounds() {
-        assert!(super::uses_lens(super::theme(super::GlassStyle::Liquid)));
-        assert!(!super::uses_lens(super::theme(super::GlassStyle::Standard)));
-        assert!(!super::uses_lens(super::theme(super::GlassStyle::Light)));
-        assert!(!super::uses_lens(super::theme(super::GlassStyle::Lite)));
-        for step in 0..=100 {
-            let t = step as f32 * 0.005;
-            let zoom = super::ARRIVE.settle(super::ARRIVE_ZOOM, 1.0, t).min(1.0);
-            assert!((super::ARRIVE_ZOOM..=1.0).contains(&zoom));
-        }
-        let target = super::BAR + 1.0 + super::LIST_MAX;
-        let mut sheet = super::Spring::at(super::PANEL_TOP + super::BUD);
-        for _ in 0..120 {
-            sheet.toward(target, super::GROW, 1.0 / 60.0, false);
-            assert!(
-                sheet.x <= super::HEIGHT,
-                "sheet spring overshot window height: {} > {}",
-                sheet.x,
-                super::HEIGHT
-            );
-        }
-        assert!((sheet.x - target).abs() < 0.5);
     }
 }

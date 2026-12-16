@@ -14,13 +14,13 @@ use windows::UI::Composition::{
     CompositionRoundedRectangleGeometry, Compositor, ContainerVisual, SpriteVisual,
 };
 use windows::Win32::Foundation::{E_INVALIDARG, HMODULE, HWND, POINT, SIZE};
-use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_BORDER_MODE_HARD, D2D1_COLOR_F};
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_BORDER_MODE_HARD, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
     CLSID_D2D1GaussianBlur, CLSID_D2D1Saturation, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE,
     D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
-    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_SATURATION_PROP_SATURATION, D2D1CreateFactory,
-    ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
+    D2D1_SATURATION_PROP_SATURATION, D2D1CreateFactory, ID2D1Device, ID2D1DeviceContext,
+    ID2D1Factory1,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP,
@@ -43,8 +43,6 @@ use windows::Win32::System::WinRT::{
     CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions,
 };
 use windows::core::{GUID, HSTRING, IInspectable, Interface, PCWSTR, Result, implement};
-
-use crate::lens::{Backdrop, Frame, Lens};
 use windows_numerics::{Matrix3x2, Vector2, Vector3};
 
 const FROST: f32 = 18.0;
@@ -81,9 +79,6 @@ pub struct Scene {
     interop: ICompositionDrawingSurfaceInterop,
     size: (i32, i32),
     frost_params: (f32, f32),
-    lens: RefCell<Option<Lens>>,
-    lens_wanted: std::cell::Cell<bool>,
-    devices: RefCell<(ID3D11Device, ID2D1Device, bool)>,
 }
 
 impl Scene {
@@ -136,7 +131,7 @@ impl Scene {
                 color: Color::default(),
             });
         }
-        let (d2d, dxgi, d3d, hardware) = direct2d()?;
+        let (d2d, dxgi) = direct2d()?;
         let graphics = unsafe {
             compositor
                 .cast::<ICompositorInterop>()?
@@ -171,9 +166,6 @@ impl Scene {
             interop,
             size: (width, height),
             frost_params: (FROST, VIBRANCE),
-            lens: RefCell::new(None),
-            lens_wanted: std::cell::Cell::new(false),
-            devices: RefCell::new((d3d, d2d, hardware)),
         })
     }
 
@@ -206,7 +198,6 @@ impl Scene {
             Y: height as f32,
         })?;
         self.size = (width, height);
-        self.release_backdrop();
         Ok(())
     }
 
@@ -275,74 +266,17 @@ impl Scene {
     }
 
     pub fn recover(&self) -> Result<()> {
-        let (d2d, dxgi, d3d, hardware) = direct2d()?;
+        let (d2d, dxgi) = direct2d()?;
         unsafe {
             self.graphics
                 .cast::<ICompositionGraphicsDeviceInterop>()?
                 .SetRenderingDevice(&d2d)
         }?;
         self.dxgi.replace(dxgi);
-        self.lens.replace(None);
-        self.devices.replace((d3d, d2d, hardware));
-        if self.lens_wanted.get() {
-            self.enable_lens();
-        }
         Ok(())
     }
 
-    pub fn enable_lens(&self) -> bool {
-        self.lens_wanted.set(true);
-        if self.lens.borrow().is_none() {
-            let devices = self.devices.borrow();
-            let (d3d, d2d, hardware) = &*devices;
-            if *hardware {
-                self.lens.replace(Lens::new(d3d, d2d).ok());
-            }
-        }
-        self.has_lens()
-    }
-
-    pub fn has_lens(&self) -> bool {
-        self.lens.borrow().is_some()
-    }
-
-    pub fn set_backdrop(&self, backdrop: &Backdrop, light: f32, heavy: f32) -> bool {
-        let mut lens = self.lens.borrow_mut();
-        let Some(lens) = lens.as_mut() else {
-            return false;
-        };
-        if lens.set_backdrop(backdrop, light, heavy).is_err() {
-            lens.release();
-            return false;
-        }
-        true
-    }
-
-    pub fn refracts(&self) -> bool {
-        self.lens
-            .borrow()
-            .as_ref()
-            .and_then(Lens::backdrop_size)
-            .is_some_and(|size| size == self.size)
-    }
-
-    pub fn release_backdrop(&self) {
-        if let Some(lens) = self.lens.borrow_mut().as_mut() {
-            lens.release();
-        }
-    }
-
     pub fn trim(&self) {
-        {
-            let devices = self.devices.borrow();
-            unsafe {
-                devices.1.ClearResources(0);
-                if let Ok(context) = devices.0.GetImmediateContext() {
-                    context.ClearState();
-                    context.Flush();
-                }
-            }
-        }
         if let Some(dxgi) = self.dxgi.borrow().as_ref() {
             unsafe { dxgi.Trim() };
         }
@@ -351,35 +285,14 @@ impl Scene {
     pub fn draw(
         &self,
         scale: f32,
-        glass: Option<&Frame>,
         paint: impl FnOnce(&ID2D1DeviceContext) -> Result<()>,
     ) -> Result<()> {
-        let lens = match (glass, self.lens.borrow_mut().as_mut()) {
-            (Some(frame), Some(lens)) => lens.render(frame, self.size)?,
-            _ => None,
-        };
         let mut offset = POINT::default();
         let context: ID2D1DeviceContext = unsafe { self.interop.BeginDraw(None, &mut offset) }?;
         let shift = Matrix3x2::translation(offset.x as f32, offset.y as f32);
         unsafe {
             context.SetTransform(&shift);
             context.Clear(Some(&D2D1_COLOR_F::default()));
-            if let Some(bitmap) = &lens {
-                let area = D2D_RECT_F {
-                    left: 0.0,
-                    top: 0.0,
-                    right: self.size.0 as f32,
-                    bottom: self.size.1 as f32,
-                };
-                context.DrawBitmap(
-                    bitmap,
-                    Some(&area),
-                    1.0,
-                    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-                    None,
-                    None,
-                );
-            }
             context.SetTransform(&(Matrix3x2::scale(scale, scale) * shift));
         }
         let painted = paint(&context);
@@ -537,17 +450,13 @@ fn display_adapter() -> Option<IDXGIAdapter> {
     None
 }
 
-fn direct2d() -> Result<(ID2D1Device, Option<IDXGIDevice3>, ID3D11Device, bool)> {
-    let (device, hardware) = display_adapter()
+fn direct2d() -> Result<(ID2D1Device, Option<IDXGIDevice3>)> {
+    let device = display_adapter()
         .and_then(|adapter| create_d3d(Some(&adapter), D3D_DRIVER_TYPE_UNKNOWN).ok())
-        .map(|device| (device, true))
         .or_else(|| {
-            [
-                (D3D_DRIVER_TYPE_HARDWARE, true),
-                (D3D_DRIVER_TYPE_WARP, false),
-            ]
-            .into_iter()
-            .find_map(|(driver, hardware)| create_d3d(None, driver).ok().map(|d| (d, hardware)))
+            [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP]
+                .into_iter()
+                .find_map(|driver| create_d3d(None, driver).ok())
         })
         .ok_or_else(windows::core::Error::from_thread)?;
     let dxgi: IDXGIDevice = device.cast()?;
@@ -555,7 +464,7 @@ fn direct2d() -> Result<(ID2D1Device, Option<IDXGIDevice3>, ID3D11Device, bool)>
     let factory: ID2D1Factory1 =
         unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }?;
     let d2d = unsafe { factory.CreateDevice(&dxgi) }?;
-    Ok((d2d, dxgi3, device, hardware))
+    Ok((d2d, dxgi3))
 }
 
 fn create_d3d(adapter: Option<&IDXGIAdapter>, driver: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
