@@ -7,6 +7,7 @@ cbuffer Frame : register(b0)
     float4 form[4];
     float4 optic[4];
     float4 tint[4];
+    float4 origin;
 };
 
 Texture2D sharp : register(t0);
@@ -97,7 +98,7 @@ float3 backdrop(float2 p, float frost)
 
 float4 ps_main(float4 position : SV_Position) : SV_Target
 {
-    float2 p = position.xy;
+    float2 p = position.xy - origin.xy;
     float unit = view.z;
     float4 w;
     float d = body(p, w);

@@ -1,4 +1,5 @@
 use crate::glass::{Scene, Shape};
+use crate::motion::{BOUNCE, GLIDE, PILL, Spring, ease, reduced_motion, stretch};
 use crate::pipe::wide;
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -23,8 +24,8 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM}
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, EndPaint,
-    GetMonitorInfoW, GetSysColor, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromPoint, PAINTSTRUCT, SYS_COLOR_INDEX,
+    GetMonitorInfoW, GetSysColor, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    PAINTSTRUCT, PtInRect, SYS_COLOR_INDEX,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
@@ -53,6 +54,11 @@ const TEXT_L_CHECK: f32 = 26.0;
 const TEXT_R: f32 = 14.0;
 const SHORTCUT_GAP: f32 = 32.0;
 const MIN_WIDTH: f32 = 160.0;
+const MENU_TIMER: usize = 1;
+const FRAME_MS: u32 = 8;
+const OPEN_SCALE: f32 = 0.92;
+const CLOSE_SCALE: f32 = 0.96;
+const CLOSE_S: f32 = 0.11;
 const FAMILIES: [&str; 4] = ["SF Pro Text", "Inter", "Segoe UI Variable Text", "Segoe UI"];
 
 #[derive(Clone)]
@@ -100,6 +106,7 @@ pub struct Options {
     pub right_align: bool,
     pub dark: Option<bool>,
     pub initial_hover: bool,
+    pub anchor: Option<RECT>,
 }
 
 struct Row {
@@ -121,11 +128,20 @@ struct State {
     dark: bool,
     high_contrast: bool,
     hover: Option<usize>,
+    still: bool,
+    ticking: bool,
+    frame_at: Option<Instant>,
+    present: Spring,
+    origin: Vector2,
+    pill_y: Spring,
+    pill_a: Spring,
+    leaving: Option<Instant>,
     tracking: bool,
     opened: Instant,
     done: bool,
     dismissed_by_blur: bool,
     chosen: usize,
+    anchor: Option<RECT>,
 }
 
 thread_local! {
@@ -441,6 +457,17 @@ pub(crate) fn show(owner: HWND, entries: Vec<Entry>, options: Options) -> usize 
         .initial_hover
         .then(|| rows.iter().position(|r| !r.entry.separator))
         .flatten();
+    let still = reduced_motion();
+    let origin = Vector2 {
+        X: margin_px as f32 + ((options.x - card_x).clamp(0, card_w_px)) as f32,
+        Y: margin_px as f32
+            + if card_y < options.y {
+                card_h_px as f32
+            } else {
+                0.0
+            },
+    };
+    let pill_top = initial_hover.map_or(0.0, |index| rows[index].top);
     let state = State {
         scene,
         factory,
@@ -454,11 +481,20 @@ pub(crate) fn show(owner: HWND, entries: Vec<Entry>, options: Options) -> usize 
         dark,
         high_contrast,
         hover: initial_hover,
+        still,
+        ticking: false,
+        frame_at: None,
+        present: Spring::at(if still { 1.0 } else { 0.0 }),
+        origin,
+        pill_y: Spring::at(pill_top),
+        pill_a: Spring::at(if initial_hover.is_some() { 1.0 } else { 0.0 }),
+        leaving: None,
         tracking: false,
         opened: Instant::now(),
         done: false,
         dismissed_by_blur: false,
         chosen: 0,
+        anchor: options.anchor,
     };
     ACTIVE.with(|cell| *cell.borrow_mut() = Some(state));
     paint_active();
@@ -466,6 +502,7 @@ pub(crate) fn show(owner: HWND, entries: Vec<Entry>, options: Options) -> usize 
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
     }
+    kick(hwnd);
 
     let mut message = MSG::default();
     loop {
@@ -480,30 +517,153 @@ pub(crate) fn show(owner: HWND, entries: Vec<Entry>, options: Options) -> usize 
             }
             break;
         }
+        if swallow_anchor_click(hwnd, &message) {
+            continue;
+        }
         unsafe {
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
     }
 
-    let (chosen, blurred) = ACTIVE.with(|cell| {
-        cell.borrow_mut()
-            .take()
-            .map_or((0, false), |s| (s.chosen, s.dismissed_by_blur))
-    });
+    let (chosen, blurred) = with_active(|s| (s.chosen, s.dismissed_by_blur)).unwrap_or((0, false));
     if !blurred && !owner.is_null() {
         unsafe { SetForegroundWindow(owner) };
     }
+    fade_out(hwnd);
+    ACTIVE.with(|cell| cell.borrow_mut().take());
     unsafe { DestroyWindow(hwnd) };
     chosen
+}
+
+fn fade_out(hwnd: HWND) {
+    let animate = with_active(|state| {
+        if state.still {
+            return false;
+        }
+        state.leaving = Some(Instant::now());
+        true
+    })
+    .unwrap_or(false);
+    if !animate {
+        return;
+    }
+    unsafe { SetTimer(hwnd, MENU_TIMER, FRAME_MS, None) };
+    let mut message = MSG::default();
+    while with_active(|state| state.leaving.is_some()).unwrap_or(false)
+        && unsafe { IsWindow(hwnd) } != 0
+    {
+        let status = unsafe { GetMessageW(&mut message, null_mut(), 0, 0) };
+        if status <= 0 {
+            if status == 0 {
+                unsafe { PostQuitMessage(message.wParam as i32) };
+            }
+            break;
+        }
+        if swallow_anchor_click(hwnd, &message) {
+            continue;
+        }
+        unsafe {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    unsafe { KillTimer(hwnd, MENU_TIMER) };
+}
+
+fn swallow_anchor_click(menu: HWND, message: &MSG) -> bool {
+    if message.hwnd == menu || !matches!(message.message, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) {
+        return false;
+    }
+    let Some(anchor) = with_active(|state| state.anchor).flatten() else {
+        return false;
+    };
+    if unsafe { PtInRect(&anchor, message.pt) } == 0 {
+        return false;
+    }
+    with_active(|state| state.done = true);
+    true
+}
+
+fn kick(hwnd: HWND) {
+    let start = with_active(|state| {
+        if state.ticking {
+            return false;
+        }
+        state.ticking = true;
+        state.frame_at = None;
+        true
+    })
+    .unwrap_or(false);
+    if start {
+        unsafe { SetTimer(hwnd, MENU_TIMER, FRAME_MS, None) };
+    }
+}
+
+fn advance(state: &mut State) -> (bool, bool) {
+    let now = Instant::now();
+    let dt = state
+        .frame_at
+        .map_or(1.0 / 120.0, |at| now.duration_since(at).as_secs_f32())
+        .min(0.05);
+    state.frame_at = Some(now);
+    let still = state.still;
+    let opening = state
+        .present
+        .toward_within(1.0, BOUNCE, dt, still, 0.002, 0.05);
+    let (target, alpha) = match state.hover {
+        Some(index) => (state.rows[index].top, 1.0),
+        None => (state.pill_y.x, 0.0),
+    };
+    let sliding = state
+        .pill_y
+        .toward_within(target, PILL, dt, still, 0.05, 1.0);
+    let fading = state
+        .pill_a
+        .toward_within(alpha, GLIDE, dt, still, 0.01, 0.1);
+    (opening || sliding || fading, sliding || fading)
+}
+
+fn focus(state: &mut State, next: Option<usize>) {
+    if let Some(index) = next
+        && (state.pill_a.x < 0.05 || state.still)
+    {
+        state.pill_y = Spring::at(state.rows[index].top);
+    }
+    state.hover = next;
+}
+
+fn mix(a: D2D1_COLOR_F, b: D2D1_COLOR_F, t: f32) -> D2D1_COLOR_F {
+    let t = t.clamp(0.0, 1.0);
+    rgba(
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+        a.a + (b.a - a.a) * t,
+    )
 }
 
 fn with_active<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     ACTIVE.with(|cell| cell.borrow_mut().as_mut().map(f))
 }
 
+fn present(state: &State) {
+    let (opacity, zoom) = match state.leaving {
+        Some(at) => {
+            let out = ease((at.elapsed().as_secs_f32() / CLOSE_S).min(1.0));
+            (1.0 - out, 1.0 - (1.0 - CLOSE_SCALE) * out)
+        }
+        None => (
+            (state.present.x * 1.6).clamp(0.0, 1.0),
+            OPEN_SCALE + (1.0 - OPEN_SCALE) * state.present.x,
+        ),
+    };
+    let _ = state.scene.set_presence(opacity, zoom, state.origin);
+}
+
 fn paint_active() {
     let _ = with_active(|state| {
+        present(state);
         let _ = state.scene.draw(state.scale, None, |dc| {
             draw_menu(dc, state);
             Ok(())
@@ -594,7 +754,28 @@ fn draw_menu(dc: &ID2D1DeviceContext, state: &State) {
         rgba(1.0, 1.0, 1.0, 1.0)
     };
 
-    for (index, row) in state.rows.iter().enumerate() {
+    let glow = state.pill_a.x.clamp(0.0, 1.0);
+    if glow > 0.0 {
+        let stretch = stretch(state.pill_y.v, 10.0);
+        let pill = D2D1_ROUNDED_RECT {
+            rect: rect(
+                x0 + INSET_X,
+                y0 + state.pill_y.x - stretch / 2.0,
+                x1 - INSET_X,
+                y0 + state.pill_y.x + ROW_H + stretch / 2.0,
+            ),
+            radiusX: HOVER_R,
+            radiusY: HOVER_R,
+        };
+        let mut color = hover_color;
+        color.a *= glow;
+        unsafe {
+            brush.SetColor(&color);
+            dc.FillRoundedRectangle(&pill, &brush);
+        }
+    }
+
+    for row in &state.rows {
         let top = y0 + row.top;
         let bottom = y0 + row.bottom;
         if row.entry.separator {
@@ -617,19 +798,9 @@ fn draw_menu(dc: &ID2D1DeviceContext, state: &State) {
             }
             continue;
         }
-        let hot = state.hover == Some(index);
-        if hot {
-            let pill = D2D1_ROUNDED_RECT {
-                rect: rect(x0 + INSET_X, top, x1 - INSET_X, bottom),
-                radiusX: HOVER_R,
-                radiusY: HOVER_R,
-            };
-            unsafe {
-                brush.SetColor(&hover_color);
-                dc.FillRoundedRectangle(&pill, &brush);
-            }
-        }
-        let fg = if hot { active_text } else { text_color };
+        let near = (1.0 - (row.top - state.pill_y.x).abs() / ROW_H).clamp(0.0, 1.0)
+            * state.pill_a.x.clamp(0.0, 1.0);
+        let fg = mix(text_color, active_text, near);
         unsafe { brush.SetColor(&fg) };
         if row.entry.checked {
             let cy = (top + bottom) / 2.0;
@@ -675,9 +846,7 @@ fn draw_menu(dc: &ID2D1DeviceContext, state: &State) {
             );
         }
         if !row.entry.shortcut.is_empty() {
-            if !hot {
-                unsafe { brush.SetColor(&shortcut_color) };
-            }
+            unsafe { brush.SetColor(&mix(shortcut_color, active_text, near)) };
             let sc_units: Vec<u16> = row.entry.shortcut.encode_utf16().collect();
             let sc_rect = rect(x0 + state.text_l, top, x1 - TEXT_R, bottom);
             unsafe {
@@ -745,7 +914,7 @@ fn step_hover(state: &mut State, forward: bool) {
         None if forward => selectable[0],
         None => *selectable.last().unwrap(),
     };
-    state.hover = Some(next);
+    focus(state, Some(next));
 }
 
 unsafe extern "system" fn menu_proc(
@@ -765,6 +934,35 @@ unsafe extern "system" fn menu_proc(
             0
         }
         WM_ERASEBKGND => 1,
+        WM_TIMER if wparam == MENU_TIMER => {
+            let stop = with_active(|state| {
+                if state
+                    .leaving
+                    .is_some_and(|at| at.elapsed().as_secs_f32() >= CLOSE_S)
+                {
+                    state.leaving = None;
+                    return true;
+                }
+                let (moving, redraw) = advance(state);
+                present(state);
+                if redraw {
+                    let _ = state.scene.draw(state.scale, None, |dc| {
+                        draw_menu(dc, state);
+                        Ok(())
+                    });
+                }
+                if !moving && state.leaving.is_none() {
+                    state.ticking = false;
+                    return true;
+                }
+                false
+            })
+            .unwrap_or(true);
+            if stop {
+                unsafe { KillTimer(hwnd, MENU_TIMER) };
+            }
+            0
+        }
         WM_MOUSEMOVE => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
@@ -780,8 +978,8 @@ unsafe extern "system" fn menu_proc(
                     unsafe { TrackMouseEvent(&mut track) };
                 }
                 let next = hit_row(state, x, y);
-                if next != state.hover {
-                    state.hover = next;
+                if !state.done && next != state.hover {
+                    focus(state, next);
                     true
                 } else {
                     false
@@ -789,18 +987,18 @@ unsafe extern "system" fn menu_proc(
             })
             .unwrap_or(false);
             if changed {
-                unsafe { InvalidateRect(hwnd, null(), 0) };
+                kick(hwnd);
             }
             0
         }
         WM_MOUSELEAVE => {
             let changed = with_active(|state| {
                 state.tracking = false;
-                state.hover.take().is_some()
+                !state.done && state.hover.take().is_some()
             })
             .unwrap_or(false);
             if changed {
-                unsafe { InvalidateRect(hwnd, null(), 0) };
+                kick(hwnd);
             }
             0
         }
@@ -808,6 +1006,9 @@ unsafe extern "system" fn menu_proc(
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             with_active(|state| {
+                if state.done {
+                    return;
+                }
                 if message == WM_RBUTTONUP && state.opened.elapsed().as_millis() < 140 {
                     return;
                 }
@@ -823,6 +1024,7 @@ unsafe extern "system" fn menu_proc(
         WM_KEYDOWN => {
             let key = wparam as u16;
             let repaint = with_active(|state| match key {
+                _ if state.done => false,
                 VK_ESCAPE => {
                     state.done = true;
                     false
@@ -846,18 +1048,20 @@ unsafe extern "system" fn menu_proc(
                     true
                 }
                 VK_HOME => {
-                    state.hover = state.rows.iter().position(|r| !r.entry.separator);
+                    let first = state.rows.iter().position(|r| !r.entry.separator);
+                    focus(state, first);
                     true
                 }
                 VK_END => {
-                    state.hover = state.rows.iter().rposition(|r| !r.entry.separator);
+                    let last = state.rows.iter().rposition(|r| !r.entry.separator);
+                    focus(state, last);
                     true
                 }
                 _ => false,
             })
             .unwrap_or(false);
             if repaint {
-                unsafe { InvalidateRect(hwnd, null(), 0) };
+                kick(hwnd);
             }
             0
         }

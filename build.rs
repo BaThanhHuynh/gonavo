@@ -56,6 +56,10 @@ mod shaders {
 
     pub fn compile(source: &Path, out: &Path, entry: &str, target: &str) {
         let text = std::fs::read(source).expect("read shader");
+        let name = format!(
+            "{}\0",
+            source.file_name().unwrap_or_default().to_string_lossy()
+        );
         let entry = format!("{entry}\0");
         let target = format!("{target}\0");
         let mut code = null_mut();
@@ -64,7 +68,7 @@ mod shaders {
             D3DCompile(
                 text.as_ptr().cast(),
                 text.len(),
-                c"lens.hlsl".as_ptr().cast(),
+                name.as_ptr(),
                 null(),
                 null(),
                 entry.as_ptr(),
@@ -178,6 +182,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/icon_art.rs");
     println!("cargo:rerun-if-changed=src/lens.hlsl");
+    println!("cargo:rerun-if-changed=src/frost.hlsl");
     println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -191,11 +196,14 @@ fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     #[cfg(windows)]
     {
-        let source = Path::new(&env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
-            .join("src")
-            .join("lens.hlsl");
-        shaders::compile(&source, &out_dir.join("lens.vs"), "vs_main", "vs_4_0");
-        shaders::compile(&source, &out_dir.join("lens.ps"), "ps_main", "ps_4_0");
+        let src =
+            Path::new(&env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("src");
+        let lens = src.join("lens.hlsl");
+        shaders::compile(&lens, &out_dir.join("lens.vs"), "vs_main", "vs_4_0");
+        shaders::compile(&lens, &out_dir.join("lens.ps"), "ps_main", "ps_4_0");
+        let frost = src.join("frost.hlsl");
+        shaders::compile(&frost, &out_dir.join("frost-down.ps"), "down_ps", "ps_4_0");
+        shaders::compile(&frost, &out_dir.join("frost-blur.ps"), "blur_ps", "ps_4_0");
     }
     let ico_path = out_dir.join("gonavo.ico");
     fs::write(&ico_path, icon_art::ico()).expect("write gonavo.ico");

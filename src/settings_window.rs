@@ -3,6 +3,9 @@ use crate::i18n::{
     ALL_SETTINGS, CheckedDay, Language, format_drive, format_update_available, format_update_done,
     format_update_last_checked, format_whats_new, strings,
 };
+use crate::motion::{
+    BOUNCE, GLIDE, HOVER, Motion, PILL, PINCH, PRESS_SCALE, SCROLL, Spring, reduced_motion, stretch,
+};
 use crate::notes::{self, Notes};
 use crate::pipe::wide;
 use crate::settings::{self, ALL_GLASS_STYLES, HOTKEYS, Settings};
@@ -10,19 +13,29 @@ use crate::symbols::{self, Symbol};
 use crate::update::{self, Release};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::mem::ManuallyDrop;
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Instant;
 use windows::Win32::Foundation::HWND as WinHwnd;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
+    D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::Win32::Graphics::DirectWrite::*;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::core::{BOOL, PCWSTR};
-use windows_numerics::Vector2;
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_PRESENT, DXGI_SCALING_NONE,
+    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
+};
+use windows::core::{BOOL, Interface, PCWSTR};
+use windows_numerics::{Matrix3x2, Vector2};
 use windows_sys::Win32::Foundation::{
     FILETIME, HWND, LPARAM, LRESULT, POINT, RECT, SYSTEMTIME, WPARAM,
 };
@@ -43,8 +56,9 @@ use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_DOWN, VK_END,
-    VK_ESCAPE, VK_HOME, VK_MENU, VK_NEXT, VK_PRIOR, VK_SHIFT, VK_TAB, VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_MENU, VK_NEXT, VK_PRIOR, VK_SHIFT, VK_TAB,
+    VK_UP,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -55,6 +69,7 @@ const UPDATE_DONE: u32 = WM_APP + 7;
 const CLASS: &str = "GonavoSettingsWindow";
 const STYLE: u32 = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
 const ANIMATION_TIMER: usize = 1;
+const FRAME_MS: u32 = 8;
 const COPY_TIMER: usize = 2;
 const COPY_MS: u32 = 1800;
 const WHEEL_STEP: f32 = 48.0;
@@ -70,7 +85,8 @@ const ROW_H: f32 = 40.0;
 const ICON_ROW_H: f32 = 46.0;
 const GROUP_R: f32 = 12.0;
 const CONTENT_TOP: f32 = 62.0;
-const TOGGLE_MS: f32 = 160.0;
+const ARRIVE_SCALE: f32 = 0.96;
+const PAGE_SLIDE: f32 = 10.0;
 const PAGE_ICONS: [(Symbol, u32); 4] = [
     (Symbol::Gear, 0x6366F1),
     (Symbol::Magnifier, 0x0A84FF),
@@ -186,8 +202,98 @@ struct Fonts {
     centered_small: IDWriteTextFormat,
 }
 
+struct Flip {
+    context: ID2D1DeviceContext,
+    swap: IDXGISwapChain1,
+    bitmap: Option<ID2D1Bitmap1>,
+}
+
+enum Backend {
+    Hwnd(ID2D1HwndRenderTarget),
+    Flip(Flip),
+}
+
+impl Flip {
+    fn new(hwnd: HWND, d2d: &ID2D1Device, d3d: &ID3D11Device, dpi: f32) -> Option<Self> {
+        let mut client = RECT::default();
+        unsafe { GetClientRect(hwnd, &mut client) };
+        let dxgi: IDXGIDevice = d3d.cast().ok()?;
+        let adapter = unsafe { dxgi.GetAdapter() }.ok()?;
+        let factory: IDXGIFactory2 = unsafe { adapter.GetParent() }.ok()?;
+        let desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: client.right.max(1) as u32,
+            Height: client.bottom.max(1) as u32,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            Stereo: false.into(),
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            Scaling: DXGI_SCALING_NONE,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+            AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+            Flags: 0,
+        };
+        let swap = unsafe { factory.CreateSwapChainForHwnd(d3d, WinHwnd(hwnd), &desc, None, None) }
+            .ok()?;
+        let context = unsafe { d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE) }.ok()?;
+        unsafe { context.SetDpi(dpi, dpi) };
+        let mut flip = Self {
+            context,
+            swap,
+            bitmap: None,
+        };
+        flip.attach(dpi)?;
+        Some(flip)
+    }
+
+    fn attach(&mut self, dpi: f32) -> Option<()> {
+        let buffer: IDXGISurface = unsafe { self.swap.GetBuffer(0) }.ok()?;
+        let properties = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_IGNORE,
+            },
+            dpiX: dpi,
+            dpiY: dpi,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            colorContext: ManuallyDrop::new(None),
+        };
+        let bitmap = unsafe {
+            self.context
+                .CreateBitmapFromDxgiSurface(&buffer, Some(&properties))
+        }
+        .ok()?;
+        unsafe { self.context.SetTarget(&bitmap) };
+        self.bitmap = Some(bitmap);
+        Some(())
+    }
+
+    fn resize(&mut self, width: u32, height: u32, dpi: f32) -> bool {
+        unsafe { self.context.SetTarget(None) };
+        self.bitmap = None;
+        let resized = unsafe {
+            self.swap.ResizeBuffers(
+                0,
+                width,
+                height,
+                DXGI_FORMAT_B8G8R8A8_UNORM,
+                DXGI_SWAP_CHAIN_FLAG(0),
+            )
+        };
+        resized.is_ok() && self.attach(dpi).is_some()
+    }
+
+    fn present(&self) -> bool {
+        let result = unsafe { self.swap.Present(1, DXGI_PRESENT(0)) };
+        result != DXGI_ERROR_DEVICE_REMOVED && result != DXGI_ERROR_DEVICE_RESET
+    }
+}
+
 struct Surface {
-    hwnd_target: ID2D1HwndRenderTarget,
+    backend: Backend,
     target: ID2D1RenderTarget,
     brush: ID2D1SolidColorBrush,
     logo: Option<ID2D1Bitmap>,
@@ -200,6 +306,17 @@ struct Window {
     factory: ID2D1Factory,
     fonts: Fonts,
     surface: Option<Surface>,
+    still: bool,
+    ticking: bool,
+    frame_at: Option<Instant>,
+    arrive: Spring,
+    pill: Spring,
+    page_t: Spring,
+    hovers: Vec<(Hit, Spring)>,
+    pressed: Vec<(Hit, Spring)>,
+    held: Option<Hit>,
+    search_drawn: Cell<Spring>,
+    notes_drawn: Cell<Spring>,
     dark: bool,
     high_contrast: bool,
     page: usize,
@@ -210,7 +327,7 @@ struct Window {
     hits: Vec<(Hit, D2D_RECT_F)>,
     hovered: Option<Hit>,
     tracking: bool,
-    toggles: HashMap<Switch, Instant>,
+    toggles: HashMap<Switch, (Spring, f32)>,
     update_state: UpdateState,
     update_checked: Option<u64>,
     update_tx: Sender<UpdateEvent>,
@@ -254,7 +371,7 @@ fn open_page(owner: HWND, page: usize) {
     let existing = current();
     if !existing.is_null() {
         with(|window| {
-            window.page = page.min(PAGE_ABOUT);
+            window.set_page(page.min(PAGE_ABOUT));
             window.sync_update();
         });
         unsafe {
@@ -265,11 +382,6 @@ fn open_page(owner: HWND, page: usize) {
     }
     let settings = Settings::load();
     let lang = settings.resolved_language();
-    let Ok(window) = Window::new(owner, page.min(PAGE_ABOUT), settings) else {
-        crate::launcher_window::alert(strings(lang).settings_open_error);
-        return;
-    };
-    STATE.with(|state| *state.borrow_mut() = Some(window));
     let class = wide(CLASS);
     let instance = unsafe { GetModuleHandleW(null()) };
     let registration = WNDCLASSW {
@@ -281,6 +393,11 @@ fn open_page(owner: HWND, page: usize) {
         ..Default::default()
     };
     unsafe { RegisterClassW(&registration) };
+    let Ok(window) = Window::new(owner, page.min(PAGE_ABOUT), settings) else {
+        crate::launcher_window::alert(strings(lang).settings_open_error);
+        return;
+    };
+    STATE.with(|state| *state.borrow_mut() = Some(window));
     let hwnd = unsafe {
         CreateWindowExW(
             0,
@@ -305,6 +422,11 @@ fn open_page(owner: HWND, page: usize) {
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
     }
+    with(|window| window.wake());
+}
+
+fn pill_top(page: usize) -> f32 {
+    SIDE_TOP + 6.0 + page as f32 * (SIDE_ROW + 3.0)
 }
 
 fn with<R>(f: impl FnOnce(&mut Window) -> R) -> Option<R> {
@@ -440,6 +562,21 @@ fn palette(dark: bool, high_contrast: bool) -> Palette {
             hover: black(0.045),
         }
     }
+}
+
+fn mix(a: D2D1_COLOR_F, b: D2D1_COLOR_F, t: f32) -> D2D1_COLOR_F {
+    let t = t.clamp(0.0, 1.0);
+    D2D1_COLOR_F {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
+}
+
+fn faded(mut color: D2D1_COLOR_F, by: f32) -> D2D1_COLOR_F {
+    color.a *= by.clamp(0.0, 1.0);
+    color
 }
 
 fn system_dark() -> bool {
@@ -602,12 +739,24 @@ impl Window {
             .collect();
         let (update_tx, update_rx) = mpsc::channel();
         let status = update::status();
+        let still = reduced_motion();
         Ok(Self {
             hwnd: null_mut(),
             owner,
             factory,
             fonts: Fonts::new(lang)?,
             surface: None,
+            still,
+            ticking: false,
+            frame_at: None,
+            arrive: Spring::at(if still { 1.0 } else { 0.0 }),
+            pill: Spring::at(pill_top(page)),
+            page_t: Spring::at(1.0),
+            hovers: Vec::new(),
+            pressed: Vec::new(),
+            held: None,
+            search_drawn: Cell::new(Spring::at(0.0)),
+            notes_drawn: Cell::new(Spring::at(0.0)),
             dark: system_dark(),
             high_contrast: system_high_contrast(),
             page,
@@ -681,30 +830,42 @@ impl Window {
 
     fn surface(&mut self) -> Option<&Surface> {
         if self.surface.is_none() {
-            let mut client = RECT::default();
-            unsafe { GetClientRect(self.hwnd, &mut client) };
-            let hwnd_target = unsafe {
-                self.factory.CreateHwndRenderTarget(
-                    &D2D1_RENDER_TARGET_PROPERTIES::default(),
-                    &D2D1_HWND_RENDER_TARGET_PROPERTIES {
-                        hwnd: WinHwnd(self.hwnd),
-                        pixelSize: D2D_SIZE_U {
-                            width: client.right as u32,
-                            height: client.bottom as u32,
-                        },
-                        presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY,
-                    },
-                )
-            }
-            .ok()?;
             let dpi = unsafe { GetDpiForWindow(self.hwnd) } as f32;
-            unsafe { hwnd_target.SetDpi(dpi, dpi) };
-            let target: ID2D1RenderTarget = windows::core::Interface::cast(&hwnd_target).ok()?;
+            let flip = crate::glass::shared_device()
+                .ok()
+                .and_then(|(d2d, d3d)| Flip::new(self.hwnd, &d2d, &d3d, dpi));
+            let (backend, target) = match flip {
+                Some(flip) => {
+                    let target: ID2D1RenderTarget = flip.context.cast().ok()?;
+                    (Backend::Flip(flip), target)
+                }
+                None => {
+                    let mut client = RECT::default();
+                    unsafe { GetClientRect(self.hwnd, &mut client) };
+                    let hwnd_target = unsafe {
+                        self.factory.CreateHwndRenderTarget(
+                            &D2D1_RENDER_TARGET_PROPERTIES::default(),
+                            &D2D1_HWND_RENDER_TARGET_PROPERTIES {
+                                hwnd: WinHwnd(self.hwnd),
+                                pixelSize: D2D_SIZE_U {
+                                    width: client.right as u32,
+                                    height: client.bottom as u32,
+                                },
+                                presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY,
+                            },
+                        )
+                    }
+                    .ok()?;
+                    unsafe { hwnd_target.SetDpi(dpi, dpi) };
+                    let target: ID2D1RenderTarget = hwnd_target.cast().ok()?;
+                    (Backend::Hwnd(hwnd_target), target)
+                }
+            };
             let brush = unsafe { target.CreateSolidColorBrush(&white(1.0), None) }.ok()?;
             let logo = logo_bitmap(&target, 34.0, dpi);
             let logo_large = logo_bitmap(&target, 72.0, dpi);
             self.surface = Some(Surface {
-                hwnd_target,
+                backend,
                 target,
                 brush,
                 logo,
@@ -714,8 +875,119 @@ impl Window {
         self.surface.as_ref()
     }
 
+    fn palette(&self) -> Palette {
+        palette(self.dark, self.high_contrast)
+    }
+
+    fn sync_theme(&mut self) {
+        self.high_contrast = system_high_contrast();
+        self.dark = system_dark();
+        self.still = reduced_motion();
+        if !self.hwnd.is_null() {
+            self.frame();
+        }
+        self.wake();
+    }
+
+    fn set_page(&mut self, page: usize) {
+        if page != self.page {
+            self.page = page;
+            self.page_t = Spring::at(if self.still { 1.0 } else { 0.0 });
+        }
+        self.wake();
+    }
+
+    fn wake(&mut self) {
+        if self.hwnd.is_null() || self.ticking {
+            return;
+        }
+        self.ticking = true;
+        self.frame_at = None;
+        unsafe { SetTimer(self.hwnd, ANIMATION_TIMER, FRAME_MS, None) };
+    }
+
+    fn hover(&self, hit: Hit) -> f32 {
+        self.hovers
+            .iter()
+            .find(|(id, _)| *id == hit)
+            .map_or(0.0, |(_, spring)| spring.x.clamp(0.0, 1.0))
+    }
+
+    fn press(&self, hit: Hit) -> f32 {
+        let depth = self
+            .pressed
+            .iter()
+            .find(|(id, _)| *id == hit)
+            .map_or(0.0, |(_, spring)| spring.x.clamp(-1.5, 1.2));
+        1.0 - (1.0 - PRESS_SCALE) * depth
+    }
+
+    fn step(&mut self) -> bool {
+        let now = Instant::now();
+        let dt = self
+            .frame_at
+            .map_or(1.0 / 120.0, |at| now.duration_since(at).as_secs_f32())
+            .min(0.05);
+        self.frame_at = Some(now);
+        let still = self.still;
+        let unit = |spring: &mut Spring, target: f32, motion: Motion| {
+            spring.toward_within(target, motion, dt, still, 0.002, 0.05)
+        };
+        let mut moving = unit(&mut self.arrive, 1.0, BOUNCE);
+        moving |= unit(&mut self.page_t, 1.0, GLIDE);
+        moving |= self.pill.toward(pill_top(self.page), PILL, dt, still);
+        for (spring, target) in self.toggles.values_mut() {
+            moving |= spring.toward_within(*target, BOUNCE, dt, still, 0.003, 0.06);
+        }
+        self.toggles
+            .retain(|_, (spring, target)| spring.x != *target || spring.v != 0.0);
+        if let Some(hit) = self.hovered
+            && !self.hovers.iter().any(|(id, _)| *id == hit)
+        {
+            self.hovers.push((hit, Spring::at(0.0)));
+        }
+        if let Some(hit) = self.held
+            && !self.pressed.iter().any(|(id, _)| *id == hit)
+        {
+            self.pressed.push((hit, Spring::at(0.0)));
+        }
+        let held = self.held;
+        for (id, spring) in &mut self.pressed {
+            let down = held == Some(*id);
+            let (target, motion) = if down { (1.0, HOVER) } else { (0.0, BOUNCE) };
+            moving |= spring.toward_within(target, motion, dt, still, 0.002, 0.05);
+        }
+        self.pressed
+            .retain(|(id, spring)| held == Some(*id) || spring.x != 0.0 || spring.v != 0.0);
+        let hovered = self.hovered;
+        for (id, spring) in &mut self.hovers {
+            let target = if hovered == Some(*id) { 1.0 } else { 0.0 };
+            moving |= spring.toward_within(target, HOVER, dt, still, 0.004, 0.08);
+        }
+        self.hovers
+            .retain(|(id, spring)| hovered == Some(*id) || spring.x != 0.0 || spring.v != 0.0);
+        for (target, drawn) in [
+            (self.search_scroll.get(), &self.search_drawn),
+            (self.notes_scroll.get(), &self.notes_drawn),
+        ] {
+            let mut spring = drawn.get();
+            moving |= spring.toward_within(target, SCROLL, dt, still, 0.05, 1.0);
+            drawn.set(spring);
+        }
+        moving
+    }
+
+    fn tick(&mut self) {
+        let moving = self.step();
+        self.paint();
+        if !moving {
+            self.ticking = false;
+            unsafe { KillTimer(self.hwnd, ANIMATION_TIMER) };
+        }
+    }
+
     fn paint(&mut self) {
-        let pal = palette(self.dark, self.high_contrast);
+        let pal = self.palette();
         let Some(surface) = self.surface() else {
             return;
         };
@@ -732,6 +1004,11 @@ impl Window {
             target.BeginDraw();
             target.Clear(Some(&pal.content));
         }
+        let arriving = self.arrive != Spring::at(1.0);
+        let zoom = ARRIVE_SCALE + (1.0 - ARRIVE_SCALE) * self.arrive.x;
+        let centre = rect(0.0, 0.0, WIDTH, HEIGHT);
+        let saved = painter.zoom(centre, if arriving { zoom } else { 1.0 });
+        let layered = arriving && painter.fade(self.arrive.x.clamp(0.0, 1.0));
         self.draw(
             &painter,
             &pal,
@@ -739,19 +1016,28 @@ impl Window {
             logo_large.as_ref(),
             &mut hits,
         );
+        if layered {
+            painter.unfade();
+        }
+        painter.restore(&saved);
+        if arriving {
+            let (cx, cy) = (WIDTH / 2.0, HEIGHT / 2.0);
+            for (_, area) in &mut hits {
+                area.left = cx + (area.left - cx) * zoom;
+                area.right = cx + (area.right - cx) * zoom;
+                area.top = cy + (area.top - cy) * zoom;
+                area.bottom = cy + (area.bottom - cy) * zoom;
+            }
+        }
         let result = unsafe { target.EndDraw(None, None) };
-        if result.is_err() {
+        let presented = match self.surface.as_ref().map(|surface| &surface.backend) {
+            Some(Backend::Flip(flip)) => result.is_ok() && flip.present(),
+            _ => result.is_ok(),
+        };
+        if !presented {
             self.surface = None;
         }
         self.hits = hits;
-        let animating = self
-            .toggles
-            .values()
-            .any(|start| start.elapsed().as_secs_f32() * 1000.0 < TOGGLE_MS);
-        if !animating {
-            self.toggles.clear();
-            unsafe { KillTimer(self.hwnd, ANIMATION_TIMER) };
-        }
     }
 
     fn draw(
@@ -768,6 +1054,15 @@ impl Window {
         self.sidebar(painter, pal, logo, hits);
         let x0 = SIDE_W + 14.0;
         let x1 = WIDTH - 20.0;
+        let arrival = self.page_t.x.clamp(0.0, 1.0);
+        let rising = arrival < 1.0;
+        let saved = painter.transform();
+        let mut layered = false;
+        let first = hits.len();
+        if rising {
+            painter.shift(0.0, (1.0 - arrival) * PAGE_SLIDE);
+            layered = painter.fade(arrival);
+        }
         painter.text(
             self.page_name(self.page),
             &self.fonts.title,
@@ -779,6 +1074,17 @@ impl Window {
             1 => self.search(painter, pal, x0, x1, hits),
             PAGE_UPDATES => self.updates(painter, pal, x0, x1, hits),
             _ => self.about(painter, pal, logo_large.or(logo), x0, x1, hits),
+        }
+        if layered {
+            painter.unfade();
+        }
+        if rising {
+            painter.restore(&saved);
+            let shift = (1.0 - arrival) * PAGE_SLIDE;
+            for (_, area) in &mut hits[first..] {
+                area.top += shift;
+                area.bottom += shift;
+            }
         }
     }
 
@@ -807,15 +1113,36 @@ impl Window {
             pal.text2,
         );
         painter.fill(rect(22.0, 67.5, SIDE_W - 18.0, 68.5), pal.line);
+        let stretch = stretch(self.pill.v, 15.0);
+        let pinch = stretch * PINCH;
+        let middle = self.pill.x + SIDE_ROW / 2.0;
+        let pill = rect(
+            18.0 + pinch,
+            middle - SIDE_ROW / 2.0 - stretch / 2.0,
+            SIDE_W - 14.0 - pinch,
+            middle + SIDE_ROW / 2.0 + stretch / 2.0,
+        );
+        let mut y = SIDE_TOP + 6.0;
+        for (index, _) in PAGE_ICONS.iter().enumerate() {
+            let near = (1.0 - (pill_top(index) - self.pill.x).abs() / SIDE_ROW).clamp(0.0, 1.0);
+            let hover = self.hover(Hit::Page(index)) * (1.0 - near);
+            if hover > 0.0 {
+                let area = rect(18.0, y, SIDE_W - 14.0, y + SIDE_ROW);
+                let saved = painter.zoom(area, self.press(Hit::Page(index)));
+                painter.round(area, 9.0, faded(pal.hover, hover));
+                painter.restore(&saved);
+            }
+            y += SIDE_ROW + 3.0;
+        }
+        let saved = painter.zoom(pill, self.press(Hit::Page(self.page)));
+        painter.round(pill, 9.0, pal.accent);
+        painter.restore(&saved);
         let mut y = SIDE_TOP + 6.0;
         for (index, (glyph, tint)) in PAGE_ICONS.iter().enumerate() {
             let area = rect(18.0, y, SIDE_W - 14.0, y + SIDE_ROW);
-            let selected = index == self.page;
-            if selected {
-                painter.round(area, 9.0, pal.accent);
-            } else if self.hovered == Some(Hit::Page(index)) {
-                painter.round(area, 9.0, pal.hover);
-            }
+            let near = (1.0 - (pill_top(index) - self.pill.x).abs() / SIDE_ROW).clamp(0.0, 1.0);
+            let selected = near > 0.5;
+            let saved = painter.zoom(area, self.press(Hit::Page(index)));
             let tile_top = y + (SIDE_ROW - 20.0) / 2.0;
             painter.tile(rect(24.0, tile_top, 44.0, tile_top + 20.0), *glyph, *tint);
             let badge = index == PAGE_UPDATES && self.update_state.release().is_some();
@@ -828,7 +1155,7 @@ impl Window {
                     SIDE_W - if badge { 40.0 } else { 20.0 },
                     y + SIDE_ROW,
                 ),
-                if selected { pal.accent_text } else { pal.text },
+                mix(pal.text, pal.accent_text, near),
             );
             if badge {
                 painter.circle(
@@ -842,6 +1169,7 @@ impl Window {
                     },
                 );
             }
+            painter.restore(&saved);
             hits.push((Hit::Page(index), area));
             y += SIDE_ROW + 3.0;
         }
@@ -1067,8 +1395,9 @@ impl Window {
         let visible_h = view_bottom - start_y;
         let max = (total_h - visible_h).max(0.0);
         self.search_max.set(max);
-        let scroll = self.search_scroll.get().clamp(0.0, max);
-        self.search_scroll.set(scroll);
+        self.search_scroll
+            .set(self.search_scroll.get().clamp(0.0, max));
+        let scroll = self.search_drawn.get().x.clamp(0.0, max);
         let push_visible = |hits: &mut Vec<(Hit, D2D_RECT_F)>, hit: Hit, area: D2D_RECT_F| {
             let top = area.top.max(view_top);
             let bottom = area.bottom.min(view_bottom);
@@ -1100,6 +1429,8 @@ impl Window {
             for (letter, volume) in &self.drives {
                 let row = rect(x0, y, x1, y + ICON_ROW_H);
                 let middle = (row.top + row.bottom) / 2.0;
+                let switch = Switch::Drive(*letter);
+                let saved = painter.zoom(row, self.press(Hit::Toggle(switch)));
                 painter.tile(
                     rect(x0 + 10.0, middle - 11.0, x0 + 32.0, middle + 11.0),
                     Symbol::Drive,
@@ -1112,7 +1443,7 @@ impl Window {
                     rect(x0 + 42.0, row.top, x1 - 60.0, row.bottom),
                     pal.text,
                 );
-                let switch = Switch::Drive(*letter);
+                painter.restore(&saved);
                 let on = !self.settings.excluded.contains(*letter);
                 let area = self.toggle(painter, pal, row, switch, on);
                 push_visible(hits, Hit::Toggle(switch), area);
@@ -1131,6 +1462,7 @@ impl Window {
         let bottom = self.group(painter, pal, x0, x1, y, &[ICON_ROW_H]);
         let row = rect(x0, y, x1, bottom);
         let middle = (row.top + row.bottom) / 2.0;
+        let saved = painter.zoom(row, self.press(Hit::Toggle(Switch::WebSuggestions)));
         painter.tile(
             rect(x0 + 10.0, middle - 11.0, x0 + 32.0, middle + 11.0),
             Symbol::Globe,
@@ -1142,6 +1474,7 @@ impl Window {
             rect(x0 + 42.0, row.top, x1 - 60.0, row.bottom),
             pal.text,
         );
+        painter.restore(&saved);
         let area = self.toggle(
             painter,
             pal,
@@ -1261,8 +1594,9 @@ impl Window {
         let card_top = top + 184.0;
         let card_bottom = self.group(painter, pal, x0, x1, card_top, &[ROW_H, ROW_H, ROW_H]);
         let author_row = rect(x0, card_top, x1, card_top + ROW_H);
-        let author_hovered = self.hovered == Some(Hit::OpenAuthor);
-        if author_hovered {
+        let author_hovered = self.hover(Hit::OpenAuthor);
+        let saved = painter.zoom(author_row, self.press(Hit::OpenAuthor));
+        if author_hovered > 0.0 {
             painter.round(
                 rect(
                     author_row.left + 4.0,
@@ -1271,7 +1605,7 @@ impl Window {
                     author_row.bottom - 3.0,
                 ),
                 8.0,
-                pal.hover,
+                faded(pal.hover, author_hovered),
             );
         }
         let author_value = format!("{AUTHOR_NAME} \u{2197}");
@@ -1292,15 +1626,14 @@ impl Window {
             &author_value,
             &self.fonts.value,
             rect(author_left, author_row.top, x1 - 12.0, author_row.bottom),
-            if author_hovered {
-                pal.accent
-            } else {
-                pal.text2
-            },
+            mix(pal.text2, pal.accent, author_hovered),
         );
+        painter.restore(&saved);
         hits.push((Hit::OpenAuthor, author_row));
         let feedback_row = rect(x0, author_row.bottom, x1, author_row.bottom + ROW_H);
-        if self.hovered == Some(Hit::OpenFeedback) {
+        let feedback_hovered = self.hover(Hit::OpenFeedback);
+        let saved = painter.zoom(feedback_row, self.press(Hit::OpenFeedback));
+        if feedback_hovered > 0.0 {
             painter.round(
                 rect(
                     feedback_row.left + 4.0,
@@ -1309,7 +1642,7 @@ impl Window {
                     feedback_row.bottom - 3.0,
                 ),
                 8.0,
-                pal.hover,
+                faded(pal.hover, feedback_hovered),
             );
         }
         painter.text(
@@ -1322,12 +1655,9 @@ impl Window {
             "\u{2197}",
             &self.fonts.value,
             rect(x1 - 40.0, feedback_row.top, x1 - 12.0, feedback_row.bottom),
-            if self.hovered == Some(Hit::OpenFeedback) {
-                pal.accent
-            } else {
-                pal.text2
-            },
+            mix(pal.text2, pal.accent, feedback_hovered),
         );
+        painter.restore(&saved);
         hits.push((Hit::OpenFeedback, feedback_row));
         let email_row = rect(x0, feedback_row.bottom, x1, card_bottom);
         self.email_row(painter, pal, email_row, hits);
@@ -1360,8 +1690,9 @@ impl Window {
             middle + 13.0,
         );
         let link = rect(row.left, row.top, pill.left - 4.0, row.bottom);
-        let link_hovered = self.hovered == Some(Hit::OpenEmail);
-        if link_hovered {
+        let link_hovered = self.hover(Hit::OpenEmail);
+        let saved = painter.zoom(link, self.press(Hit::OpenEmail));
+        if link_hovered > 0.0 {
             painter.round(
                 rect(
                     link.left + 4.0,
@@ -1370,7 +1701,7 @@ impl Window {
                     link.bottom - 3.0,
                 ),
                 8.0,
-                pal.hover,
+                faded(pal.hover, link_hovered),
             );
         }
         let address_w = self.fonts.width(EMAIL_ADDRESS, &self.fonts.value);
@@ -1386,13 +1717,15 @@ impl Window {
             EMAIL_ADDRESS,
             &self.fonts.value,
             rect(address_left, row.top, address_right, row.bottom),
-            if link_hovered { pal.accent } else { pal.text2 },
+            mix(pal.text2, pal.accent, link_hovered),
         );
+        painter.restore(&saved);
         let success = if self.dark {
             color(0x30D158, 1.0)
         } else {
             color(0x248A3D, 1.0)
         };
+        let saved = painter.zoom(pill, self.press(Hit::CopyEmail));
         if copied {
             painter.round(
                 pill,
@@ -1403,11 +1736,7 @@ impl Window {
             painter.round(
                 pill,
                 7.0,
-                if self.hovered == Some(Hit::CopyEmail) {
-                    pal.control_hover
-                } else {
-                    pal.control
-                },
+                mix(pal.control, pal.control_hover, self.hover(Hit::CopyEmail)),
             );
             painter.outline(pill, 7.0, pal.border, 1.0);
         }
@@ -1427,6 +1756,7 @@ impl Window {
             rect(start + 20.0, pill.top, pill.right - 4.0, pill.bottom),
             foreground,
         );
+        painter.restore(&saved);
         hits.push((Hit::CopyEmail, pill));
         hits.push((Hit::OpenEmail, link));
     }
@@ -1551,17 +1881,15 @@ impl Window {
             );
         }
         let btn_rect = rect(x1 - 12.0 - btn_w, middle - 14.0, x1 - 12.0, middle + 14.0);
-        let btn_hover = btn_enabled && self.hovered == Some(Hit::UpdateAction);
-        let btn_fill = if btn_primary {
-            if btn_hover {
-                pal.accent_hover
-            } else {
-                pal.accent
-            }
-        } else if btn_hover {
-            pal.control_hover
+        let btn_hover = if btn_enabled {
+            self.hover(Hit::UpdateAction)
         } else {
-            pal.control
+            0.0
+        };
+        let btn_fill = if btn_primary {
+            mix(pal.accent, pal.accent_hover, btn_hover)
+        } else {
+            mix(pal.control, pal.control_hover, btn_hover)
         };
         let btn_fg = if btn_primary {
             pal.accent_text
@@ -1570,11 +1898,13 @@ impl Window {
         } else {
             pal.text2
         };
+        let saved = painter.zoom(btn_rect, self.press(Hit::UpdateAction));
         painter.round(btn_rect, 8.0, btn_fill);
         if !btn_primary {
             painter.outline(btn_rect, 8.0, pal.border, 1.0);
         }
         painter.text(btn_label, &self.fonts.centered, btn_rect, btn_fg);
+        painter.restore(&saved);
         if btn_enabled {
             hits.push((Hit::UpdateAction, btn_rect));
         }
@@ -1598,9 +1928,10 @@ impl Window {
         let link = format!("{} \u{2197}", text.update_btn_releases);
         let link_w = self.fonts.width(&link, &self.fonts.body) + 16.0;
         let link_rect = rect(x1 - link_w, heading_top - 4.0, x1, heading_top + 22.0);
-        let link_hovered = self.hovered == Some(Hit::OpenReleases);
-        if link_hovered {
-            painter.round(link_rect, 7.0, pal.hover);
+        let link_hovered = self.hover(Hit::OpenReleases);
+        let saved = painter.zoom(link_rect, self.press(Hit::OpenReleases));
+        if link_hovered > 0.0 {
+            painter.round(link_rect, 7.0, faded(pal.hover, link_hovered));
         }
         painter.text(
             &format_whats_new(lang, &version),
@@ -1622,12 +1953,9 @@ impl Window {
                 link_rect.right,
                 link_rect.bottom,
             ),
-            if link_hovered {
-                pal.accent_hover
-            } else {
-                pal.accent
-            },
+            mix(pal.accent, pal.accent_hover, link_hovered),
         );
+        painter.restore(&saved);
         hits.push((Hit::OpenReleases, link_rect));
         let card = rect(x0, heading_top + 28.0, x1, HEIGHT - 14.0);
         painter.round(card, GROUP_R, pal.group);
@@ -1647,6 +1975,7 @@ impl Window {
         if *self.notes_key.borrow() != key {
             self.notes_key.replace(key.to_owned());
             self.notes_scroll.set(0.0);
+            self.notes_drawn.set(Spring::at(0.0));
         }
         if notes.is_empty() {
             self.notes_max.set(0.0);
@@ -1683,8 +2012,9 @@ impl Window {
         let visible_h = card.bottom - card.top - pad_y * 2.0;
         let max = (content_h - visible_h).max(0.0);
         self.notes_max.set(max);
-        let scroll = self.notes_scroll.get().clamp(0.0, max);
-        self.notes_scroll.set(scroll);
+        self.notes_scroll
+            .set(self.notes_scroll.get().clamp(0.0, max));
+        let scroll = self.notes_drawn.get().x.clamp(0.0, max);
         let line_h = self.fonts.height("A", &self.fonts.note, 100.0);
         painter.clip(rect(
             card.left + 1.0,
@@ -1732,9 +2062,13 @@ impl Window {
     }
 
     fn wheel(&mut self, delta: f32) {
-        let (slot, max) = match self.page {
-            1 => (&self.search_scroll, self.search_max.get()),
-            PAGE_UPDATES => (&self.notes_scroll, self.notes_max.get()),
+        let (slot, drawn, max) = match self.page {
+            1 => (
+                &self.search_scroll,
+                &self.search_drawn,
+                self.search_max.get(),
+            ),
+            PAGE_UPDATES => (&self.notes_scroll, &self.notes_drawn, self.notes_max.get()),
             _ => return,
         };
         if max <= 0.0 {
@@ -1744,16 +2078,21 @@ impl Window {
         let next = (current - delta / 120.0 * WHEEL_STEP).clamp(0.0, max);
         if (next - current).abs() > f32::EPSILON {
             slot.set(next);
+            if self.hwnd.is_null() || self.still {
+                drawn.set(Spring::at(next));
+            }
+            self.wake();
             self.invalidate();
         }
     }
 
     fn select_page(&mut self, page: usize) {
         let page = page.min(PAGE_ICONS.len().saturating_sub(1));
-        self.page = page;
+        self.set_page(page);
         if page == 1 {
             self.service = crate::service::running();
             self.search_scroll.set(0.0);
+            self.search_drawn.set(Spring::at(0.0));
         }
         self.invalidate();
     }
@@ -1816,32 +2155,40 @@ impl Window {
         let (width, height) = (36.0, 16.0);
         let x = row.right - 10.0 - width;
         let y = (row.top + row.bottom) / 2.0 - height / 2.0;
-        let t = self.toggles.get(&key).map_or(1.0, |start| {
-            (start.elapsed().as_secs_f32() * 1000.0 / TOGGLE_MS).min(1.0)
-        });
-        let t = 1.0 - (1.0 - t) * (1.0 - t);
-        let position = if on { t } else { 1.0 - t };
-        let mix = |a: f32, b: f32| a + (b - a) * position;
-        let track = D2D1_COLOR_F {
-            r: mix(pal.off.r, pal.accent.r),
-            g: mix(pal.off.g, pal.accent.g),
-            b: mix(pal.off.b, pal.accent.b),
-            a: mix(pal.off.a, pal.accent.a),
-        };
+        let (position, speed) = self
+            .toggles
+            .get(&key)
+            .map_or((if on { 1.0 } else { 0.0 }, 0.0), |(spring, _)| {
+                (spring.x, spring.v)
+            });
+        let track = mix(pal.off, pal.accent, position);
+        let saved = painter.zoom(
+            rect(x, y, x + width, y + height),
+            self.press(Hit::Toggle(key)),
+        );
         painter.round(rect(x, y, x + width, y + height), height / 2.0, track);
         let knob = 20.0;
-        let kx = x + 2.0 + position * (width - 4.0 - knob);
+        let stretch = (speed.abs() * 1.5).min(7.0);
+        let mut left = x + 2.0 + position * (width - 4.0 - knob);
+        let mut right = left + knob;
+        if speed >= 0.0 {
+            right += stretch;
+        } else {
+            left -= stretch;
+        }
+        let (left, right) = (left.max(x + 1.0), right.min(x + width - 1.0));
         let radius = (height - 4.0) / 2.0;
         painter.round(
-            rect(kx, y + 2.6, kx + knob, y + height - 1.4),
+            rect(left, y + 2.6, right, y + height - 1.4),
             radius,
             pal.knob_shadow,
         );
         painter.round(
-            rect(kx, y + 2.0, kx + knob, y + height - 2.0),
+            rect(left, y + 2.0, right, y + height - 2.0),
             radius,
             white(1.0),
         );
+        painter.restore(&saved);
         rect(x - 6.0, row.top, row.right, row.bottom)
     }
 
@@ -1858,21 +2205,18 @@ impl Window {
         let pill_right = row.right - 10.0;
         let pill_left = pill_right - width - 38.0;
         let pill = rect(pill_left, middle - 13.0, pill_right, middle + 13.0);
-        let hovered = self.hovered == Some(id);
-        if hovered {
-            painter.round(pill, 7.0, pal.hover);
-            painter.outline(pill, 7.0, pal.border, 1.0);
+        let hovered = self.hover(id);
+        let saved = painter.zoom(pill, self.press(id));
+        if hovered > 0.0 {
+            painter.round(pill, 7.0, faded(pal.hover, hovered));
+            painter.outline(pill, 7.0, faded(pal.border, hovered), 1.0);
         }
         let cx = pill_right - 13.0;
         painter.circle(
             cx,
             middle,
             9.5,
-            if hovered {
-                pal.control_hover
-            } else {
-                pal.control
-            },
+            mix(pal.control, pal.control_hover, hovered),
         );
         painter.chevrons(cx, middle, pal.text);
         let text_right = cx - 15.0;
@@ -1882,6 +2226,7 @@ impl Window {
             rect(pill_left + 8.0, row.top, text_right, row.bottom),
             pal.text,
         );
+        painter.restore(&saved);
         pill
     }
 
@@ -1944,9 +2289,24 @@ impl Window {
         }
     }
 
+    fn switch_on(&self, key: Switch) -> bool {
+        match key {
+            Switch::Startup => self.startup,
+            Switch::ConfirmActions => self.settings.confirm_actions,
+            Switch::Drive(letter) => !self.settings.excluded.contains(letter),
+            Switch::WebSuggestions => self.settings.web_suggestions,
+            Switch::UpdateCheck => self.settings.update_check,
+        }
+    }
+
     fn animate(&mut self, key: Switch) {
-        self.toggles.insert(key, Instant::now());
-        unsafe { SetTimer(self.hwnd, ANIMATION_TIMER, 15, None) };
+        let target = if self.switch_on(key) { 1.0 } else { 0.0 };
+        let from = self
+            .toggles
+            .get(&key)
+            .map_or(Spring::at(1.0 - target), |(spring, _)| *spring);
+        self.toggles.insert(key, (from, target));
+        self.wake();
         self.invalidate();
     }
 }
@@ -2101,6 +2461,60 @@ impl Painter<'_> {
 
     fn unclip(&self) {
         unsafe { self.target.PopAxisAlignedClip() };
+    }
+
+    fn zoom(&self, area: D2D_RECT_F, factor: f32) -> Matrix3x2 {
+        let saved = self.transform();
+        if (factor - 1.0).abs() > f32::EPSILON {
+            let centre = Vector2 {
+                X: (area.left + area.right) / 2.0,
+                Y: (area.top + area.bottom) / 2.0,
+            };
+            let scaled = Matrix3x2::scale_around(factor, factor, centre) * saved;
+            unsafe { self.target.SetTransform(&scaled) };
+        }
+        saved
+    }
+
+    fn transform(&self) -> Matrix3x2 {
+        let mut matrix = Matrix3x2::identity();
+        unsafe { self.target.GetTransform(&mut matrix) };
+        matrix
+    }
+
+    fn shift(&self, dx: f32, dy: f32) {
+        let moved = Matrix3x2::translation(dx, dy) * self.transform();
+        unsafe { self.target.SetTransform(&moved) };
+    }
+
+    fn restore(&self, matrix: &Matrix3x2) {
+        unsafe { self.target.SetTransform(matrix) };
+    }
+
+    fn fade(&self, opacity: f32) -> bool {
+        let Ok(layer) = (unsafe { self.target.CreateLayer(None) }) else {
+            return false;
+        };
+        let parameters = D2D1_LAYER_PARAMETERS {
+            contentBounds: D2D_RECT_F {
+                left: -1e7,
+                top: -1e7,
+                right: 1e7,
+                bottom: 1e7,
+            },
+            geometricMask: ManuallyDrop::new(None),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity,
+            opacityBrush: ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS_NONE,
+        };
+        unsafe { self.target.PushLayer(&parameters, &layer) };
+        true
+    }
+
+    fn unfade(&self) {
+        unsafe { self.target.PopLayer() };
     }
 
     fn bitmap(&self, bitmap: &ID2D1Bitmap, area: D2D_RECT_F) {
@@ -2401,6 +2815,28 @@ fn open_url(url: &str) {
     }
 }
 
+fn popup_origin(hwnd: HWND, anchor: &D2D_RECT_F, scale: f32) -> (POINT, RECT) {
+    let mut near = POINT {
+        x: (anchor.left * scale) as i32,
+        y: (anchor.top * scale) as i32,
+    };
+    let mut far = POINT {
+        x: (anchor.right * scale) as i32,
+        y: (anchor.bottom * scale) as i32,
+    };
+    unsafe {
+        ClientToScreen(hwnd, &mut near);
+        ClientToScreen(hwnd, &mut far);
+    }
+    let button = RECT {
+        left: near.x,
+        top: near.y,
+        right: far.x,
+        bottom: far.y,
+    };
+    (far, button)
+}
+
 fn choose_appearance(hwnd: HWND) {
     let Some((anchor, current, active, scale, dark)) = with(|window| {
         (
@@ -2421,11 +2857,7 @@ fn choose_appearance(hwnd: HWND) {
             crate::menu::Entry::checked_item(index + 1, option.label(active), *option == current)
         })
         .collect();
-    let mut point = POINT {
-        x: (anchor.right * scale) as i32,
-        y: (anchor.bottom * scale) as i32,
-    };
-    unsafe { ClientToScreen(hwnd, &mut point) };
+    let (point, button) = popup_origin(hwnd, &anchor, scale);
     let chosen = crate::menu::show(
         hwnd,
         entries,
@@ -2435,6 +2867,7 @@ fn choose_appearance(hwnd: HWND) {
             right_align: true,
             dark: Some(dark),
             initial_hover: false,
+            anchor: Some(button),
         },
     );
     let Some(&picked) = chosen
@@ -2479,11 +2912,7 @@ fn choose_language(hwnd: HWND) {
             crate::menu::Entry::checked_item(index + 1, &label, *option == current)
         })
         .collect();
-    let mut point = POINT {
-        x: (anchor.right * scale) as i32,
-        y: (anchor.bottom * scale) as i32,
-    };
-    unsafe { ClientToScreen(hwnd, &mut point) };
+    let (point, button) = popup_origin(hwnd, &anchor, scale);
     let chosen = crate::menu::show(
         hwnd,
         entries,
@@ -2493,6 +2922,7 @@ fn choose_language(hwnd: HWND) {
             right_align: true,
             dark: Some(dark),
             initial_hover: false,
+            anchor: Some(button),
         },
     );
     let Some(&picked) = chosen
@@ -2538,11 +2968,7 @@ fn choose_hotkey(hwnd: HWND) {
         .enumerate()
         .map(|(index, label)| crate::menu::Entry::checked_item(index + 1, label, *label == current))
         .collect();
-    let mut point = POINT {
-        x: (anchor.right * scale) as i32,
-        y: (anchor.bottom * scale) as i32,
-    };
-    unsafe { ClientToScreen(hwnd, &mut point) };
+    let (point, button) = popup_origin(hwnd, &anchor, scale);
     let chosen = crate::menu::show(
         hwnd,
         entries,
@@ -2552,6 +2978,7 @@ fn choose_hotkey(hwnd: HWND) {
             right_align: true,
             dark: Some(dark),
             initial_hover: false,
+            anchor: Some(button),
         },
     );
     let Some(label) = chosen.checked_sub(1).and_then(|index| options.get(index)) else {
@@ -2587,7 +3014,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
         }
         WM_ERASEBKGND => 1,
         WM_TIMER if w == ANIMATION_TIMER => {
-            with(|window| window.invalidate());
+            with(|window| window.tick());
             0
         }
         WM_TIMER if w == COPY_TIMER => {
@@ -2624,6 +3051,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
                 let next = window.hit(x, y);
                 if next != window.hovered {
                     window.hovered = next;
+                    window.wake();
                     window.invalidate();
                 }
             });
@@ -2633,6 +3061,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
             with(|window| {
                 window.tracking = false;
                 if window.hovered.take().is_some() {
+                    window.wake();
                     window.invalidate();
                 }
             });
@@ -2647,10 +3076,41 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
             }
             unsafe { DefWindowProcW(hwnd, message, w, l) }
         }
+        WM_LBUTTONDOWN => {
+            let x = (l & 0xffff) as i16 as i32;
+            let y = ((l >> 16) & 0xffff) as i16 as i32;
+            let pressed = with(|window| {
+                window.held = window.hit(x, y);
+                window.wake();
+                window.held.is_some()
+            })
+            .unwrap_or(false);
+            if pressed {
+                unsafe { SetCapture(hwnd) };
+            }
+            0
+        }
+        WM_CAPTURECHANGED => {
+            with(|window| {
+                if window.held.take().is_some() {
+                    window.wake();
+                }
+            });
+            0
+        }
         WM_LBUTTONUP => {
             let x = (l & 0xffff) as i16 as i32;
             let y = ((l >> 16) & 0xffff) as i16 as i32;
-            click(hwnd, x, y);
+            let pressed = with(|window| {
+                let held = window.held.take().is_some();
+                window.wake();
+                held
+            })
+            .unwrap_or(false);
+            if pressed {
+                unsafe { ReleaseCapture() };
+                click(hwnd, x, y);
+            }
             0
         }
         WM_ACTIVATE => {
@@ -2681,22 +3141,36 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
         }
         WM_SIZE => {
             with(|window| {
-                if let Some(surface) = &window.surface {
-                    let width = (l & 0xffff) as u32;
-                    let height = ((l >> 16) & 0xffff) as u32;
-                    let _ = unsafe { surface.hwnd_target.Resize(&D2D_SIZE_U { width, height }) };
+                let width = (l & 0xffff) as u32;
+                let height = ((l >> 16) & 0xffff) as u32;
+                if width == 0 || height == 0 {
+                    return;
+                }
+                let dpi = unsafe { GetDpiForWindow(window.hwnd) } as f32;
+                let healthy = match window.surface.as_mut().map(|surface| &mut surface.backend) {
+                    Some(Backend::Hwnd(target)) => {
+                        let _ = unsafe { target.Resize(&D2D_SIZE_U { width, height }) };
+                        true
+                    }
+                    Some(Backend::Flip(flip)) => flip.resize(width, height, dpi),
+                    None => true,
+                };
+                if !healthy {
+                    window.surface = None;
+                    window.invalidate();
                 }
             });
             0
         }
         WM_SETTINGCHANGE | WM_THEMECHANGED => {
             with(|window| {
-                let dark = system_dark();
-                let high_contrast = system_high_contrast();
-                if dark != window.dark || high_contrast != window.high_contrast {
-                    window.dark = dark;
-                    window.high_contrast = high_contrast;
-                    window.frame();
+                let (dark, high_contrast, still) =
+                    (window.dark, window.high_contrast, window.still);
+                window.sync_theme();
+                if dark != window.dark
+                    || high_contrast != window.high_contrast
+                    || still != window.still
+                {
                     window.invalidate();
                 }
             });

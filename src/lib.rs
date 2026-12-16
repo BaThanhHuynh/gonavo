@@ -17,6 +17,7 @@ pub mod launcher_window;
 pub mod lens;
 pub mod logo;
 pub mod menu;
+pub mod motion;
 pub mod notes;
 pub mod ntfs;
 pub mod pipe;
