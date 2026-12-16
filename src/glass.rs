@@ -13,14 +13,14 @@ use windows::UI::Composition::{
     CompositionEffectSourceParameter, CompositionGraphicsDevice,
     CompositionRoundedRectangleGeometry, Compositor, ContainerVisual, SpriteVisual,
 };
-use windows::Win32::Foundation::{E_INVALIDARG, HMODULE, HWND, POINT, SIZE};
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_BORDER_MODE_HARD, D2D1_COLOR_F};
+use windows::Win32::Foundation::{E_INVALIDARG, HMODULE, HWND, POINT, RECT, SIZE};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_BORDER_MODE_HARD, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
-    CLSID_D2D1GaussianBlur, CLSID_D2D1Saturation, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE,
-    D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
-    D2D1_SATURATION_PROP_SATURATION, D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device,
-    ID2D1DeviceContext, ID2D1Factory1,
+    CLSID_D2D1GaussianBlur, CLSID_D2D1Saturation, D2D1_ANTIALIAS_MODE_ALIASED,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED,
+    D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION,
+    D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_SATURATION_PROP_SATURATION, D2D1CreateFactory,
+    ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP,
@@ -68,6 +68,7 @@ struct Layer {
     tint: CompositionColorBrush,
     shape: Option<Shape>,
     color: Color,
+    opacity: Cell<f32>,
 }
 
 pub struct Scene {
@@ -87,6 +88,8 @@ pub struct Scene {
     interop: ICompositionDrawingSurfaceInterop,
     size: (i32, i32),
     frost_params: (f32, f32),
+    presence: Cell<Option<(f32, f32, Vector2)>>,
+    surface_valid: Cell<bool>,
     lens: RefCell<Option<Lens>>,
     lens_wanted: Cell<bool>,
     devices: RefCell<(ID3D11Device, ID2D1Device, bool)>,
@@ -140,6 +143,7 @@ impl Scene {
                 tint,
                 shape: None,
                 color: Color::default(),
+                opacity: Cell::new(1.0),
             });
         }
         let (d2d, dxgi, d3d, hardware) = direct2d()?;
@@ -188,6 +192,8 @@ impl Scene {
             interop,
             size: (width, height),
             frost_params: (FROST, VIBRANCE),
+            presence: Cell::new(None),
+            surface_valid: Cell::new(false),
             lens: RefCell::new(None),
             lens_wanted: Cell::new(false),
             devices: RefCell::new((d3d, d2d, hardware)),
@@ -227,6 +233,7 @@ impl Scene {
             Y: height as f32,
         })?;
         self.size = (width, height);
+        self.surface_valid.set(false);
         self.release_backdrop();
         Ok(())
     }
@@ -278,10 +285,24 @@ impl Scene {
     }
 
     pub fn set_opacity(&self, index: usize, opacity: f32) -> Result<()> {
-        self.layers[index].visual.SetOpacity(opacity)
+        let slot = &self.layers[index].opacity;
+        if (slot.get() - opacity).abs() < 1e-4 {
+            return Ok(());
+        }
+        self.layers[index].visual.SetOpacity(opacity)?;
+        slot.set(opacity);
+        Ok(())
     }
 
     pub fn set_presence(&self, opacity: f32, scale: f32, center: Vector2) -> Result<()> {
+        if let Some((prev_o, prev_s, prev_c)) = self.presence.get()
+            && (prev_o - opacity).abs() < 1e-4
+            && (prev_s - scale).abs() < 1e-4
+            && (prev_c.X - center.X).abs() < 0.05
+            && (prev_c.Y - center.Y).abs() < 0.05
+        {
+            return Ok(());
+        }
         self.root.SetOpacity(opacity)?;
         self.root.SetCenterPoint(Vector3 {
             X: center.X,
@@ -292,10 +313,13 @@ impl Scene {
             X: scale,
             Y: scale,
             Z: 1.0,
-        })
+        })?;
+        self.presence.set(Some((opacity, scale, center)));
+        Ok(())
     }
 
     pub fn recover(&self) -> Result<()> {
+        crate::symbols::release_device_cache();
         let (d2d, dxgi, d3d, hardware) = renew_direct2d()?;
         unsafe {
             self.graphics
@@ -305,6 +329,7 @@ impl Scene {
         self.dxgi.replace(dxgi);
         self.lens.replace(None);
         self.hide_lens_layer();
+        self.surface_valid.set(false);
         self.backdrop_gen
             .set(self.backdrop_gen.get().wrapping_add(1));
         self.devices.replace((d3d, d2d, hardware));
@@ -407,6 +432,14 @@ impl Scene {
             .is_some_and(|size| size == self.size)
     }
 
+    pub fn suspend_lens(&self) {
+        if let Some(lens) = self.lens.borrow_mut().as_mut() {
+            lens.stop_live();
+        }
+        let _ = self.lens_visual.SetIsVisible(false);
+        self.drawn_glass.replace(None);
+    }
+
     pub fn release_backdrop(&self) {
         if let Some(lens) = self.lens.borrow_mut().as_mut() {
             lens.release();
@@ -495,9 +528,23 @@ impl Scene {
         }
     }
 
+    pub fn surface_valid(&self) -> bool {
+        self.surface_valid.get()
+    }
+
     pub fn draw(
         &self,
         scale: f32,
+        glass: Option<&Frame>,
+        paint: impl FnOnce(&ID2D1DeviceContext) -> Result<()>,
+    ) -> Result<()> {
+        self.draw_region(scale, None, glass, paint)
+    }
+
+    pub fn draw_region(
+        &self,
+        scale: f32,
+        dirty: Option<RECT>,
         glass: Option<&Frame>,
         paint: impl FnOnce(&ID2D1DeviceContext) -> Result<()>,
     ) -> Result<()> {
@@ -511,19 +558,76 @@ impl Scene {
                 }
             }
         }
-        let mut offset = POINT::default();
-        let context: ID2D1DeviceContext = unsafe { self.interop.BeginDraw(None, &mut offset) }?;
-        let shift = Matrix3x2::translation(offset.x as f32, offset.y as f32);
-        let painted = {
-            unsafe {
-                context.SetTransform(&shift);
-                context.Clear(Some(&D2D1_COLOR_F::default()));
-                context.SetTransform(&(Matrix3x2::scale(scale, scale) * shift));
+        let region = if self.surface_valid.get() {
+            match dirty {
+                Some(r) => {
+                    let clamped = RECT {
+                        left: r.left.clamp(0, self.size.0),
+                        top: r.top.clamp(0, self.size.1),
+                        right: r.right.clamp(0, self.size.0),
+                        bottom: r.bottom.clamp(0, self.size.1),
+                    };
+                    if clamped.right <= clamped.left || clamped.bottom <= clamped.top {
+                        return Ok(());
+                    }
+                    if clamped.left == 0
+                        && clamped.top == 0
+                        && clamped.right == self.size.0
+                        && clamped.bottom == self.size.1
+                    {
+                        None
+                    } else {
+                        Some(clamped)
+                    }
+                }
+                None => None,
             }
-            paint(&context)
+        } else {
+            None
+        };
+        let mut offset = POINT::default();
+        let context: ID2D1DeviceContext = match region {
+            Some(rect) => unsafe { self.interop.BeginDraw(Some(&rect), &mut offset) }?,
+            None => unsafe { self.interop.BeginDraw(None, &mut offset) }?,
+        };
+        let painted = match region {
+            Some(rect) => {
+                let shift = Matrix3x2::translation(
+                    (offset.x - rect.left) as f32,
+                    (offset.y - rect.top) as f32,
+                );
+                let clip = D2D_RECT_F {
+                    left: rect.left as f32,
+                    top: rect.top as f32,
+                    right: rect.right as f32,
+                    bottom: rect.bottom as f32,
+                };
+                unsafe {
+                    context.SetTransform(&shift);
+                    context.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
+                    context.Clear(Some(&D2D1_COLOR_F::default()));
+                    context.SetTransform(&(Matrix3x2::scale(scale, scale) * shift));
+                }
+                let res = paint(&context);
+                unsafe { context.PopAxisAlignedClip() };
+                res
+            }
+            None => {
+                let shift = Matrix3x2::translation(offset.x as f32, offset.y as f32);
+                unsafe {
+                    context.SetTransform(&shift);
+                    context.Clear(Some(&D2D1_COLOR_F::default()));
+                    context.SetTransform(&(Matrix3x2::scale(scale, scale) * shift));
+                }
+                paint(&context)
+            }
         };
         let ended = unsafe { self.interop.EndDraw() };
-        painted.and(ended)
+        let result = painted.and(ended);
+        if result.is_ok() && region.is_none() {
+            self.surface_valid.set(true);
+        }
+        result
     }
 }
 
@@ -704,6 +808,7 @@ fn renew_direct2d() -> Result<Devices> {
 }
 
 pub fn release_shared() {
+    crate::symbols::release_cache();
     SHARED.with(|slot| slot.replace(None));
 }
 

@@ -1,3 +1,5 @@
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_F, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW,
     D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
@@ -6,10 +8,11 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND,
     D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINE_JOIN_ROUND,
     D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_STROKE_STYLE_PROPERTIES,
-    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, ID2D1Factory,
-    ID2D1LinearGradientBrush, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush,
-    ID2D1StrokeStyle,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, ID2D1DeviceContext,
+    ID2D1Factory, ID2D1LinearGradientBrush, ID2D1PathGeometry, ID2D1RenderTarget,
+    ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
+use windows::core::Interface;
 use windows_numerics::{Matrix3x2, Vector2};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -30,6 +33,29 @@ pub enum Symbol {
     Copy,
     Download,
     Warning,
+}
+
+impl Symbol {
+    const fn index(self) -> usize {
+        match self {
+            Self::Apps => 0,
+            Self::Folder => 1,
+            Self::Bolt => 2,
+            Self::Clipboard => 3,
+            Self::Globe => 4,
+            Self::Calculator => 5,
+            Self::Gear => 6,
+            Self::Bookmark => 7,
+            Self::Magnifier => 8,
+            Self::Sync => 9,
+            Self::Info => 10,
+            Self::Drive => 11,
+            Self::Check => 12,
+            Self::Copy => 13,
+            Self::Download => 14,
+            Self::Warning => 15,
+        }
+    }
 }
 
 const GRID: f32 = 24.0;
@@ -343,9 +369,161 @@ struct Placement {
     weight: f32,
 }
 
+#[derive(Clone)]
 struct Glyph {
     stroke: ID2D1PathGeometry,
     fill: Option<ID2D1PathGeometry>,
+}
+
+struct FactoryCache {
+    factory_key: usize,
+    squircle: ID2D1PathGeometry,
+    round: ID2D1StrokeStyle,
+    glyphs: [Option<Glyph>; 16],
+}
+
+struct TileBrushCache {
+    device_key: usize,
+    generation: u64,
+    sheen: ID2D1LinearGradientBrush,
+    rim: ID2D1LinearGradientBrush,
+    bodies: HashMap<[u32; 4], ID2D1LinearGradientBrush>,
+}
+
+thread_local! {
+    static FACTORY_CACHE: RefCell<Option<FactoryCache>> = const { RefCell::new(None) };
+    static TILE_BRUSHES: RefCell<Option<TileBrushCache>> = const { RefCell::new(None) };
+    static DEVICE_GEN: Cell<u64> = const { Cell::new(0) };
+}
+
+pub fn release_device_cache() {
+    DEVICE_GEN.with(|slot| slot.set(slot.get().wrapping_add(1)));
+    TILE_BRUSHES.with(|slot| slot.replace(None));
+}
+
+pub fn release_cache() {
+    release_device_cache();
+    FACTORY_CACHE.with(|slot| slot.replace(None));
+}
+
+fn cached_glyph_and_round(
+    factory: &ID2D1Factory,
+    symbol: Symbol,
+) -> windows::core::Result<(Glyph, ID2D1StrokeStyle)> {
+    let key = factory.as_raw() as usize;
+    FACTORY_CACHE.with(|slot| {
+        let mut cache = slot.borrow_mut();
+        if cache.as_ref().is_none_or(|c| c.factory_key != key) {
+            *cache = Some(FactoryCache {
+                factory_key: key,
+                squircle: squircle(factory)?,
+                round: round_caps(factory)?,
+                glyphs: std::array::from_fn(|_| None),
+            });
+        }
+        let cache = cache.as_mut().unwrap();
+        let idx = symbol.index();
+        if cache.glyphs[idx].is_none() {
+            cache.glyphs[idx] = Some(glyph(factory, symbol)?);
+        }
+        Ok((cache.glyphs[idx].clone().unwrap(), cache.round.clone()))
+    })
+}
+
+fn cached_tile_geometry(
+    factory: &ID2D1Factory,
+    symbol: Symbol,
+) -> windows::core::Result<(ID2D1PathGeometry, Glyph, ID2D1StrokeStyle)> {
+    let key = factory.as_raw() as usize;
+    FACTORY_CACHE.with(|slot| {
+        let mut cache = slot.borrow_mut();
+        if cache.as_ref().is_none_or(|c| c.factory_key != key) {
+            *cache = Some(FactoryCache {
+                factory_key: key,
+                squircle: squircle(factory)?,
+                round: round_caps(factory)?,
+                glyphs: std::array::from_fn(|_| None),
+            });
+        }
+        let cache = cache.as_mut().unwrap();
+        let idx = symbol.index();
+        if cache.glyphs[idx].is_none() {
+            cache.glyphs[idx] = Some(glyph(factory, symbol)?);
+        }
+        Ok((
+            cache.squircle.clone(),
+            cache.glyphs[idx].clone().unwrap(),
+            cache.round.clone(),
+        ))
+    })
+}
+
+fn cached_tile_brushes(
+    target: &ID2D1RenderTarget,
+    tint: D2D1_COLOR_F,
+) -> windows::core::Result<(
+    ID2D1LinearGradientBrush,
+    ID2D1LinearGradientBrush,
+    ID2D1LinearGradientBrush,
+)> {
+    let white = |a| color(1.0, 1.0, 1.0, a);
+    let make_body = || {
+        gradient(
+            target,
+            &[(0.0, blend(tint, 1.0, 0.22)), (1.0, blend(tint, 0.0, 0.10))],
+        )
+    };
+    let device_key = target
+        .cast::<ID2D1DeviceContext>()
+        .ok()
+        .and_then(|context| unsafe { context.GetDevice() }.ok())
+        .map(|device| device.as_raw() as usize);
+    let Some(device_key) = device_key else {
+        let body = make_body()?;
+        let sheen = gradient(target, &[(0.0, white(0.30)), (0.55, white(0.0))])?;
+        let rim = gradient(
+            target,
+            &[(0.0, white(0.62)), (0.5, white(0.08)), (1.0, white(0.26))],
+        )?;
+        return Ok((body, sheen, rim));
+    };
+    let generation = DEVICE_GEN.with(Cell::get);
+    let tint_key = [
+        tint.r.to_bits(),
+        tint.g.to_bits(),
+        tint.b.to_bits(),
+        tint.a.to_bits(),
+    ];
+    TILE_BRUSHES.with(|slot| {
+        let mut cache = slot.borrow_mut();
+        if cache
+            .as_ref()
+            .is_none_or(|c| c.device_key != device_key || c.generation != generation)
+        {
+            *cache = Some(TileBrushCache {
+                device_key,
+                generation,
+                sheen: gradient(target, &[(0.0, white(0.30)), (0.55, white(0.0))])?,
+                rim: gradient(
+                    target,
+                    &[(0.0, white(0.62)), (0.5, white(0.08)), (1.0, white(0.26))],
+                )?,
+                bodies: HashMap::new(),
+            });
+        }
+        let cache = cache.as_mut().unwrap();
+        let body = if let Some(existing) = cache.bodies.get(&tint_key) {
+            existing.clone()
+        } else {
+            if cache.bodies.len() >= 32 {
+                cache.bodies.clear();
+            }
+            let created = make_body()?;
+            cache.bodies.insert(tint_key, created.clone());
+            created
+        };
+        Ok((body, cache.sheen.clone(), cache.rim.clone()))
+    })
 }
 
 pub fn rgb(value: u32) -> D2D1_COLOR_F {
@@ -448,8 +626,7 @@ pub fn draw(
     tint: D2D1_COLOR_F,
 ) -> windows::core::Result<()> {
     let factory = unsafe { target.GetFactory() }?;
-    let glyph = glyph(&factory, symbol)?;
-    let round = round_caps(&factory)?;
+    let (glyph, round) = cached_glyph_and_round(&factory, symbol)?;
     let placement = Placement {
         center,
         size,
@@ -467,24 +644,14 @@ pub fn tile(
     tint: D2D1_COLOR_F,
 ) -> windows::core::Result<()> {
     let factory = unsafe { target.GetFactory() }?;
-    let shape = squircle(&factory)?;
-    let glyph = glyph(&factory, symbol)?;
-    let round = round_caps(&factory)?;
+    let (shape, glyph, round) = cached_tile_geometry(&factory, symbol)?;
     let half = (area.right - area.left) / 2.0;
     let center = (
         (area.left + area.right) / 2.0,
         (area.top + area.bottom) / 2.0,
     );
     let white = |a| color(1.0, 1.0, 1.0, a);
-    let body = gradient(
-        target,
-        &[(0.0, blend(tint, 1.0, 0.22)), (1.0, blend(tint, 0.0, 0.10))],
-    )?;
-    let sheen = gradient(target, &[(0.0, white(0.30)), (0.55, white(0.0))])?;
-    let rim = gradient(
-        target,
-        &[(0.0, white(0.62)), (0.5, white(0.08)), (1.0, white(0.26))],
-    )?;
+    let (body, sheen, rim) = cached_tile_brushes(target, tint)?;
     let mut previous = Matrix3x2::identity();
     unsafe { target.GetTransform(&mut previous) };
     let place = |scale: f32| {
@@ -600,5 +767,12 @@ mod tests {
         let shape = squircle(&factory).unwrap();
         let bounds = unsafe { shape.GetBounds(None) }.unwrap();
         assert!((bounds.right - 1.0).abs() < 0.01 && (bounds.top + 1.0).abs() < 0.01);
+        for symbol in ALL {
+            let (g1, r1) = cached_glyph_and_round(&factory, symbol).unwrap();
+            let (g2, r2) = cached_glyph_and_round(&factory, symbol).unwrap();
+            assert_eq!(g1.stroke.as_raw(), g2.stroke.as_raw());
+            assert_eq!(r1.as_raw(), r2.as_raw());
+        }
+        release_cache();
     }
 }

@@ -46,7 +46,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_NONE,
     D2D1_BITMAP_PROPERTIES1, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
-    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
+    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
     D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
     ID2D1Bitmap1, ID2D1Brush, ID2D1DeviceContext, ID2D1GradientStopCollection,
     ID2D1LinearGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
@@ -57,7 +57,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_HIT_TEST_METRICS, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
-    IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat, IDWriteTextLayout,
+    IDWriteFactory, IDWriteFontCollection, IDWriteInlineObject, IDWriteTextFormat,
+    IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -412,9 +413,77 @@ struct RowLayouts {
     subtitle: Option<IDWriteTextLayout>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dirty {
+    Full,
+    Caret,
+    Gear,
+    List { pill_only: bool },
+}
+
 struct StepResult {
     moving: bool,
-    surface_dirty: bool,
+    dirty: Option<Dirty>,
+}
+
+struct PaintCache {
+    brush: ID2D1SolidColorBrush,
+    rim_lit: ID2D1LinearGradientBrush,
+    rim_back: ID2D1LinearGradientBrush,
+    edge_mask: ID2D1LinearGradientBrush,
+}
+
+impl PaintCache {
+    fn new(context: &ID2D1DeviceContext, theme: Theme) -> windows::core::Result<Self> {
+        let brush = unsafe { context.CreateSolidColorBrush(&theme.text, None) }?;
+        let white = |a| D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a,
+        };
+        let glints = stops(
+            context,
+            &[(0.0, white(1.0)), (0.45, white(0.28)), (1.0, white(0.0))],
+        )?;
+        let make_linear = |collection: &ID2D1GradientStopCollection| unsafe {
+            context.CreateLinearGradientBrush(
+                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: Vector2 { X: 0.0, Y: 0.0 },
+                    endPoint: Vector2 { X: 1.0, Y: 1.0 },
+                },
+                None,
+                collection,
+            )
+        };
+        let rim_lit = make_linear(&glints)?;
+        let rim_back = make_linear(&glints)?;
+        let edge_stops = stops(
+            context,
+            &[
+                (0.0, color(0.0, 0.0, 0.0, 0.0)),
+                (1.0, color(0.0, 0.0, 0.0, 1.0)),
+            ],
+        )?;
+        let edge_mask = make_linear(&edge_stops)?;
+        Ok(Self {
+            brush,
+            rim_lit,
+            rim_back,
+            edge_mask,
+        })
+    }
+}
+
+struct FieldCache {
+    text: Vec<u16>,
+    composition: Vec<u16>,
+    caret: usize,
+    layout: IDWriteTextLayout,
+    caret_x: f32,
+    text_width: f32,
+    completion_text: Option<String>,
+    completion_layout: Option<IDWriteTextLayout>,
 }
 
 struct Fonts {
@@ -422,12 +491,21 @@ struct Fonts {
     field: IDWriteTextFormat,
     title: IDWriteTextFormat,
     subtitle: IDWriteTextFormat,
+    subtitle_sign: IDWriteInlineObject,
+    #[cfg(test)]
     chip: IDWriteTextFormat,
     cell: IDWriteTextFormat,
     head: IDWriteTextFormat,
     initial: IDWriteTextFormat,
     keycap: IDWriteTextFormat,
     arrow: IDWriteTextLayout,
+    chip_areas: Vec<D2D_RECT_F>,
+    chip_layouts: Vec<IDWriteTextLayout>,
+    placeholders: [IDWriteTextLayout; 4],
+    mode_titles: [IDWriteTextLayout; 4],
+    keycaps: HashMap<&'static str, (IDWriteTextLayout, f32)>,
+    head_web: IDWriteTextLayout,
+    head_recent: IDWriteTextLayout,
     family: Vec<u16>,
 }
 
@@ -499,6 +577,17 @@ struct Ui {
     items: RefCell<Vec<Candidate>>,
     items_query: RefCell<String>,
     row_cache: RefCell<HashMap<(usize, i32), RowLayouts>>,
+    cell_cache: RefCell<HashMap<usize, IDWriteTextLayout>>,
+    head_cache: RefCell<HashMap<String, IDWriteTextLayout>>,
+    note_cache: RefCell<Option<(String, IDWriteTextLayout)>>,
+    field_cache: RefCell<Option<FieldCache>>,
+    last_ime: Cell<Option<(i32, u32)>>,
+    paint_cache: RefCell<Option<PaintCache>>,
+    slot_icons: RefCell<Vec<Option<String>>>,
+    needs_full: Cell<bool>,
+    last_pill_rect: Cell<Option<D2D_RECT_F>>,
+    last_selected: Cell<Option<usize>>,
+    last_pressed_slots: RefCell<Vec<usize>>,
     icons: RefCell<HashMap<String, Icon>>,
     icon_channel: RefCell<Option<(Sender<Request>, Receiver<Image>)>>,
     outgoing: Sender<Work>,
@@ -678,6 +767,17 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         items: RefCell::new(Vec::new()),
         items_query: RefCell::new(String::new()),
         row_cache: RefCell::new(HashMap::new()),
+        cell_cache: RefCell::new(HashMap::new()),
+        head_cache: RefCell::new(HashMap::new()),
+        note_cache: RefCell::new(None),
+        field_cache: RefCell::new(None),
+        last_ime: Cell::new(None),
+        paint_cache: RefCell::new(None),
+        slot_icons: RefCell::new(Vec::new()),
+        needs_full: Cell::new(true),
+        last_pill_rect: Cell::new(None),
+        last_selected: Cell::new(None),
+        last_pressed_slots: RefCell::new(Vec::new()),
         icons: RefCell::new(HashMap::new()),
         icon_channel: RefCell::new(None),
         outgoing,
@@ -1015,7 +1115,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
         }
         WM_LBUTTONDOWN => ui.click(point(l)),
         WM_LBUTTONUP => ui.release(point(l)),
-        WM_CAPTURECHANGED | WM_CANCELMODE => {
+        WM_CAPTURECHANGED => {
+            if capture_lost(hwnd, l) {
+                ui.cancel_pending_drag();
+                ui.drop_press();
+            }
+        }
+        WM_CANCELMODE => {
             ui.cancel_pending_drag();
             ui.drop_press();
         }
@@ -1056,8 +1162,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
             if !step.moving {
                 ui.stop_animation();
             }
-            if step.surface_dirty {
-                ui.render();
+            if let Some(dirty) = step.dirty {
+                ui.render_region(dirty);
             } else if step.moving || ui.presence.get() != Presence::Hidden {
                 ui.update_presence();
             }
@@ -1095,7 +1201,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
             }
             CARET_TIMER => {
                 ui.caret_on.set(!ui.caret_on.get());
-                ui.invalidate();
+                if ui.caret_visible_now() {
+                    if ui.needs_full.get() {
+                        ui.invalidate();
+                    } else if matches!(ui.presence.get(), Presence::Open | Presence::Opening(_)) {
+                        ui.render_region(Dirty::Caret);
+                    }
+                }
             }
             CLIPBOARD_TIMER => {
                 let held = [
@@ -1149,6 +1261,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
         WM_DESTROY => unsafe {
             ui.clock.borrow_mut().take();
             ui.forget_backdrop();
+            ui.paint_cache.borrow_mut().take();
+            ui.icons.borrow_mut().clear();
             crate::glass::release_shared();
             UnregisterHotKey(hwnd, ID_HOTKEY);
             ui.remove_tray();
@@ -1234,19 +1348,99 @@ impl Fonts {
             keycap.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             keycap.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
         }
+        let field = make(FIELD_SIZE, false)?;
         let title = make(17.0, true)?;
+        let subtitle = make(15.0, true)?;
+        let subtitle_sign = unsafe { factory.CreateEllipsisTrimmingSign(&subtitle) }?;
         let arrow = unsafe { factory.CreateTextLayout(&utf16("\u{2197}"), &title, 24.0, ROW) }?;
         unsafe { arrow.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING) }?;
+        let text = strings(lang);
+        let chip_areas = compute_chip_rects(&factory, &chip, lang)?;
+        let mut chip_layouts = Vec::with_capacity(chip_areas.len());
+        for (category, area) in CHIPS.iter().zip(&chip_areas) {
+            let label = utf16(category.chip(lang));
+            let layout = unsafe {
+                factory.CreateTextLayout(&label, &chip, area.right - area.left, CHIP_HALF * 2.0)
+            }?;
+            chip_layouts.push(layout);
+        }
+        let field_width = WIDTH - FIELD_X * 2.0 - 36.0;
+        let placeholder_texts = [
+            text.placeholder,
+            text.mode_apps,
+            text.mode_files,
+            text.mode_actions,
+        ];
+        let placeholders = [
+            unsafe {
+                factory.CreateTextLayout(&utf16(placeholder_texts[0]), &field, field_width, BAR)
+            }?,
+            unsafe {
+                factory.CreateTextLayout(&utf16(placeholder_texts[1]), &field, field_width, BAR)
+            }?,
+            unsafe {
+                factory.CreateTextLayout(&utf16(placeholder_texts[2]), &field, field_width, BAR)
+            }?,
+            unsafe {
+                factory.CreateTextLayout(&utf16(placeholder_texts[3]), &field, field_width, BAR)
+            }?,
+        ];
+        let mode_width = WIDTH - PAD * 2.0 - 110.0 - 58.0;
+        let mode_names = [
+            text.mode_apps,
+            text.mode_files,
+            text.mode_actions,
+            text.mode_clipboard,
+        ];
+        let mode_titles = [
+            unsafe {
+                factory.CreateTextLayout(&utf16(mode_names[0]), &title, mode_width, MODE_ROW)
+            }?,
+            unsafe {
+                factory.CreateTextLayout(&utf16(mode_names[1]), &title, mode_width, MODE_ROW)
+            }?,
+            unsafe {
+                factory.CreateTextLayout(&utf16(mode_names[2]), &title, mode_width, MODE_ROW)
+            }?,
+            unsafe {
+                factory.CreateTextLayout(&utf16(mode_names[3]), &title, mode_width, MODE_ROW)
+            }?,
+        ];
+        let mut keycaps = HashMap::new();
+        for label in ["Ctrl", "1", "2", "3", "4", "\u{21B5}"] {
+            let units = utf16(label);
+            let measure = unsafe { factory.CreateTextLayout(&units, &keycap, 120.0, 20.0) }?;
+            let content_w = text_width(&measure)?.max(10.0);
+            let width = (content_w + 11.0).max(21.0);
+            let centered = unsafe { factory.CreateTextLayout(&units, &keycap, width, 20.0) }?;
+            keycaps.insert(label, (centered, width));
+        }
+        let head_width = WIDTH - PAD * 2.0 - 20.0;
+        let head_web = unsafe {
+            factory.CreateTextLayout(&utf16(text.head_web), &head, head_width, HEAD - 8.0)
+        }?;
+        let head_recent = unsafe {
+            factory.CreateTextLayout(&utf16(text.head_recent), &head, head_width, HEAD - 8.0)
+        }?;
         Ok(Self {
-            field: make(FIELD_SIZE, false)?,
+            field,
             title,
-            subtitle: make(15.0, true)?,
+            subtitle,
+            subtitle_sign,
+            #[cfg(test)]
             chip,
             cell,
             head,
             initial,
             keycap,
             arrow,
+            chip_areas,
+            chip_layouts,
+            placeholders,
+            mode_titles,
+            keycaps,
+            head_web,
+            head_recent,
             factory,
             family,
         })
@@ -1266,14 +1460,13 @@ impl Fonts {
         let layout = self.layout(&utf16(text), &self.subtitle, width, 20.0)?;
         if text.contains('\\') {
             unsafe {
-                let sign = self.factory.CreateEllipsisTrimmingSign(&self.subtitle)?;
                 layout.SetTrimming(
                     &DWRITE_TRIMMING {
                         granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
                         delimiter: u32::from('\\'),
                         delimiterCount: 2,
                     },
-                    &sign,
+                    &self.subtitle_sign,
                 )?;
             }
         }
@@ -1369,7 +1562,10 @@ impl Ui {
         }
         if changed {
             self.icons.borrow_mut().clear();
+            self.slot_icons.borrow_mut().clear();
             self.row_cache.borrow_mut().clear();
+            self.cell_cache.borrow_mut().clear();
+            self.last_ime.set(None);
             let font = unsafe {
                 CreateFontW(
                     -self.px(FIELD_SIZE),
@@ -1405,6 +1601,13 @@ impl Ui {
             )
         };
         self.invalidate();
+    }
+
+    fn suspend_backdrop(&self) {
+        self.stop_live();
+        if let Some(scene) = self.scene.borrow().as_ref() {
+            scene.suspend_lens();
+        }
     }
 
     fn forget_backdrop(&self) {
@@ -1791,16 +1994,6 @@ impl Ui {
         unsafe { Shell_NotifyIconW(NIM_DELETE, &data) };
     }
 
-    fn mode_name(&self, index: usize) -> &'static str {
-        let text = strings(self.lang.get());
-        match index {
-            0 => text.mode_apps,
-            1 => text.mode_files,
-            2 => text.mode_actions,
-            _ => text.mode_clipboard,
-        }
-    }
-
     fn tray_menu(&self) {
         let hwnd = self.hwnd.get();
         let lang = self.lang.get();
@@ -1895,6 +2088,10 @@ impl Ui {
                 self.fonts.replace(fonts);
             }
             self.row_cache.borrow_mut().clear();
+            self.cell_cache.borrow_mut().clear();
+            self.head_cache.borrow_mut().clear();
+            self.note_cache.borrow_mut().take();
+            self.field_cache.borrow_mut().take();
             self.actions.replace(crate::actions::candidates(next_lang));
             self.web_cache.borrow_mut().clear();
             self.refresh_tray();
@@ -1987,9 +2184,14 @@ impl Ui {
         let mut after = RECT::default();
         unsafe { GetWindowRect(hwnd, &mut after) };
         if unsafe { IsWindowVisible(hwnd) } == 0 {
-            self.forget_backdrop();
             self.sheet.set(None);
-            if !self.capture_backdrop() {
+            if uses_lens(next_theme) {
+                if !self.capture_backdrop() {
+                    self.forget_backdrop();
+                    self.measure_backdrop();
+                }
+            } else {
+                self.forget_backdrop();
                 self.measure_backdrop();
             }
         } else if !uses_lens(next_theme)
@@ -1998,6 +2200,8 @@ impl Ui {
         {
             self.forget_backdrop();
         }
+        self.last_ime.set(None);
+        self.needs_full.set(true);
         self.presence.set(Presence::Opening(Instant::now()));
         unsafe {
             ShowWindow(hwnd, SW_SHOW);
@@ -2058,7 +2262,7 @@ impl Ui {
             KillTimer(hwnd, CARET_TIMER);
             KillTimer(hwnd, WEB_DEBOUNCE_TIMER);
         }
-        self.forget_backdrop();
+        self.suspend_backdrop();
         self.web_pending.borrow_mut().take();
         self.cursor.set(None);
         self.settings_hover.set(false);
@@ -2088,7 +2292,7 @@ impl Ui {
             KillTimer(hwnd, WEB_DEBOUNCE_TIMER);
             ShowWindow(hwnd, SW_HIDE);
         }
-        self.forget_backdrop();
+        self.suspend_backdrop();
         unsafe {
             SetTimer(hwnd, IDLE_TRIM_TIMER, IDLE_TRIM_MS, None);
         }
@@ -2125,6 +2329,14 @@ impl Ui {
         }
         self.web_cache.borrow_mut().clear();
         self.row_cache.borrow_mut().clear();
+        self.cell_cache.borrow_mut().clear();
+        self.head_cache.borrow_mut().clear();
+        self.note_cache.borrow_mut().take();
+        self.field_cache.borrow_mut().take();
+        self.slot_icons.borrow_mut().clear();
+        self.last_pill_rect.set(None);
+        self.last_selected.set(None);
+        self.last_pressed_slots.borrow_mut().clear();
         self.recent.borrow_mut().take();
         {
             let mut bookmarks = self.bookmarks.borrow_mut();
@@ -2162,7 +2374,23 @@ impl Ui {
     }
 
     fn invalidate(&self) {
+        self.needs_full.set(true);
         unsafe { InvalidateRect(self.hwnd.get(), null(), 0) };
+    }
+
+    fn caret_visible_now(&self) -> bool {
+        if unsafe { GetFocus() } != self.edit.get() {
+            return false;
+        }
+        let field = self.field.borrow();
+        if field.text.is_empty() && field.composition.is_empty() {
+            return true;
+        }
+        if field.start != field.end {
+            return false;
+        }
+        drop(field);
+        self.completion().is_none()
     }
 
     fn sync_field(&self) {
@@ -2324,7 +2552,7 @@ impl Ui {
                     ShowWindow(hwnd, SW_HIDE);
                     SetTimer(hwnd, CLIPBOARD_TIMER, 30, None);
                 }
-                self.forget_backdrop();
+                self.suspend_backdrop();
                 self.presence.set(Presence::Hidden);
                 self.clipboard_wait.set(0);
                 return;
@@ -2502,6 +2730,11 @@ impl Ui {
 
     fn arrange(&self, unavailable: bool) {
         self.row_cache.borrow_mut().clear();
+        self.cell_cache.borrow_mut().clear();
+        self.slot_icons.borrow_mut().clear();
+        self.last_pill_rect.set(None);
+        self.last_selected.set(None);
+        self.last_pressed_slots.borrow_mut().clear();
         let lang = self.lang.get();
         let text = strings(lang);
         let previous = self.item_at(self.selected.get()).map(|item| item.target);
@@ -2909,7 +3142,9 @@ impl Ui {
         let now = Instant::now();
         let dt = (now - self.last_frame.get()).as_secs_f32().clamp(0.0, 0.05);
         self.last_frame.set(now);
-        let mut surface_dirty = false;
+        let mut full_dirty = false;
+        let mut list_dirty = false;
+        let mut scroll_dirty = false;
         let still = self.still.get();
         match self.slot(self.selected.get()) {
             Some((slot, area)) if self.highlight_visible() => {
@@ -2926,11 +3161,12 @@ impl Ui {
                 let mut edge_moving = false;
                 for (index, (spring, target)) in edges.iter_mut().enumerate() {
                     spring.v = speed[index];
-                    edge_moving |= spring.toward(*target, PILL, dt, still);
+                    edge_moving |= spring.toward_within(*target, PILL, dt, still, 0.35, 8.0);
                 }
                 self.highlight_speed.set(edges.map(|(spring, _)| spring.v));
                 let mut lens = self.lens_alpha.get();
-                let lens_moving = lens.toward_within(1.0, GLIDE, dt, still, 0.01, 0.1);
+                let prev_lens = lens;
+                let lens_moving = lens.toward_within(1.0, GLIDE, dt, still, 0.015, 0.15);
                 self.lens_alpha.set(lens);
                 let [left, top, right, bottom] = edges.map(|(spring, _)| spring.x);
                 let next = D2D_RECT_F {
@@ -2939,14 +3175,18 @@ impl Ui {
                     right,
                     bottom,
                 };
-                if edge_moving || lens_moving || self.highlight.get() != Some(next) {
-                    surface_dirty = true;
+                if edge_moving
+                    || lens_moving
+                    || prev_lens != lens
+                    || self.highlight.get() != Some(next)
+                {
+                    list_dirty = true;
                 }
                 self.highlight.set(Some(next));
             }
             _ => {
                 if self.highlight.replace(None).is_some() {
-                    surface_dirty = true;
+                    list_dirty = true;
                 }
                 self.highlight_speed.set([0.0; 4]);
                 self.lens_alpha.set(Spring::at(0.0));
@@ -2956,21 +3196,23 @@ impl Ui {
             x: self.scroll_now.get(),
             v: self.scroll_speed.get(),
         };
-        let scroll_moving = scroll.toward_within(self.scroll.get(), SCROLL, dt, still, 0.05, 1.0);
+        let scroll_moving = scroll.toward_within(self.scroll.get(), SCROLL, dt, still, 0.35, 6.0);
         if scroll_moving || (scroll.x - self.scroll_now.get()).abs() > 1e-4 {
-            surface_dirty = true;
+            scroll_dirty = true;
+            list_dirty = true;
         }
         self.scroll_now.set(scroll.x);
         self.scroll_speed.set(scroll.v);
-        surface_dirty |= self.step_touch(dt, still);
+        let (gear_dirty, chips_dirty, slot_dirty) = self.step_touch(dt, still);
+        list_dirty |= slot_dirty;
+        full_dirty |= chips_dirty;
         let next_alpha = self.panel_alpha();
         if (next_alpha - self.last_panel_alpha.get()).abs() > 1e-4 {
-            surface_dirty = true;
+            full_dirty = true;
         }
-        if let Some(start) = self.panel_in.get()
-            && now < start + Duration::from_millis(160)
-        {
-            surface_dirty = true;
+        let fading_in = self.panel_in.get().is_some() && next_alpha < 1.0;
+        if fading_in {
+            full_dirty = true;
         }
         if self.panel_visible() && next_alpha > 0.0 {
             let target = self.panel_bottom();
@@ -2979,19 +3221,30 @@ impl Ui {
                 self.melt.set(Spring::at(BUD_MELT));
                 Spring::at((PANEL_TOP + BUD).min(target))
             });
-            let sheet_moving = sheet.toward(target, GROW, dt, still);
+            let sheet_moving = sheet.toward_within(target, GROW, dt, still, 0.5, 10.0);
             self.sheet.set(Some(sheet));
             let prev_melt = self.melt.get();
             let mut melt = prev_melt;
-            let melt_moving = melt.toward(MELT, SETTLE, dt, still);
+            let melt_moving = melt.toward_within(MELT, SETTLE, dt, still, 0.35, 8.0);
             self.melt.set(melt);
             if sheet_moving || melt_moving || prev_sheet != Some(sheet) || prev_melt != melt {
-                surface_dirty = true;
+                full_dirty = true;
             }
         } else if self.sheet.replace(None).is_some() {
-            surface_dirty = true;
+            full_dirty = true;
         }
-        let mut moving = surface_dirty;
+        let dirty = if full_dirty || (gear_dirty && list_dirty) {
+            Some(Dirty::Full)
+        } else if gear_dirty {
+            Some(Dirty::Gear)
+        } else if list_dirty {
+            Some(Dirty::List {
+                pill_only: !scroll_dirty,
+            })
+        } else {
+            None
+        };
+        let mut moving = dirty.is_some();
         match self.presence.get() {
             Presence::Opening(at) => {
                 if at.elapsed() >= Duration::from_millis(ARRIVE_MS) {
@@ -3004,20 +3257,17 @@ impl Ui {
                 if at.elapsed() >= Duration::from_millis(100) {
                     self.presence.set(Presence::Hidden);
                     unsafe { ShowWindow(self.hwnd.get(), SW_HIDE) };
-                    self.forget_backdrop();
+                    self.suspend_backdrop();
                     return StepResult {
                         moving: false,
-                        surface_dirty: false,
+                        dirty: None,
                     };
                 }
                 moving = true;
             }
             _ => {}
         }
-        StepResult {
-            moving,
-            surface_dirty,
-        }
+        StepResult { moving, dirty }
     }
 
     fn update_presence(&self) {
@@ -3038,11 +3288,17 @@ impl Ui {
         }
     }
 
-    fn step_touch(&self, dt: f32, still: bool) -> bool {
-        let mut moving = false;
+    fn step_touch(&self, dt: f32, still: bool) -> (bool, bool, bool) {
+        let mut gear_dirty = false;
+        let mut chips_dirty = false;
+        let mut slot_dirty = false;
         let mut gear = self.gear.get();
+        let prev_gear = gear;
         let target = if self.settings_hover.get() { 1.0 } else { 0.0 };
-        moving |= gear.toward_within(target, HOVER, dt, still, 0.004, 0.08);
+        let gear_moving = gear.toward_within(target, HOVER, dt, still, 0.01, 0.15);
+        if gear_moving || prev_gear != gear {
+            gear_dirty = true;
+        }
         self.gear.set(gear);
         let held = self.held.get();
         let mut pressed = self.pressed.borrow_mut();
@@ -3052,43 +3308,60 @@ impl Ui {
             pressed.push((press, Spring::at(0.0)));
         }
         for (id, spring) in pressed.iter_mut() {
+            let prev = *spring;
             let (target, motion) = if held == Some(*id) {
                 (1.0, HOVER)
             } else {
                 (0.0, BOUNCE)
             };
-            moving |= spring.toward_within(target, motion, dt, still, 0.002, 0.05);
+            let active = spring.toward_within(target, motion, dt, still, 0.008, 0.12);
+            if active || prev != *spring {
+                match id {
+                    Press::Gear => gear_dirty = true,
+                    Press::Chip(_) => chips_dirty = true,
+                    Press::Slot(_) => slot_dirty = true,
+                }
+            }
         }
         pressed.retain(|(id, spring)| held == Some(*id) || spring.x != 0.0 || spring.v != 0.0);
         drop(pressed);
         let mut morph = self.morph.get();
+        let prev_morph = (morph.left, morph.right, morph.alpha);
         let target = if self.has_chips() {
             self.chip
                 .get()
-                .and_then(|index| self.chip_rects.borrow().get(index).copied())
+                .and_then(|index| self.fonts.borrow().chip_areas.get(index).copied())
         } else {
             None
         };
+        let mut morph_moving = false;
         match target {
             Some(area) => {
                 if morph.alpha.x < 0.05 || still {
                     morph.left = Spring::at(area.left);
                     morph.right = Spring::at(area.right);
                 }
-                moving |= morph
+                morph_moving |= morph
                     .left
-                    .toward_within(area.left, PILL, dt, still, 0.05, 1.0);
-                moving |= morph
+                    .toward_within(area.left, PILL, dt, still, 0.35, 8.0);
+                morph_moving |= morph
                     .right
-                    .toward_within(area.right, PILL, dt, still, 0.05, 1.0);
-                moving |= morph.alpha.toward_within(1.0, GLIDE, dt, still, 0.01, 0.1);
+                    .toward_within(area.right, PILL, dt, still, 0.35, 8.0);
+                morph_moving |= morph
+                    .alpha
+                    .toward_within(1.0, GLIDE, dt, still, 0.015, 0.15);
             }
             None => {
-                moving |= morph.alpha.toward_within(0.0, GLIDE, dt, still, 0.01, 0.1);
+                morph_moving |= morph
+                    .alpha
+                    .toward_within(0.0, GLIDE, dt, still, 0.015, 0.15);
             }
         }
+        if morph_moving || prev_morph != (morph.left, morph.right, morph.alpha) {
+            chips_dirty = true;
+        }
         self.morph.set(morph);
-        moving
+        (gear_dirty, chips_dirty, slot_dirty)
     }
 
     fn press_scale(&self, press: Press) -> f32 {
@@ -3672,7 +3945,9 @@ impl Ui {
                     start: position,
                     path,
                 }));
-                unsafe { SetCapture(self.hwnd.get()) };
+                if unsafe { GetCapture() } != self.hwnd.get() {
+                    unsafe { SetCapture(self.hwnd.get()) };
+                }
                 return;
             }
             self.open(index);
@@ -3801,7 +4076,114 @@ impl Ui {
         key
     }
 
+    fn ensure_visible_icons(&self, scroll: f32, view: f32) {
+        let slots = self.slots.borrow();
+        let items = self.items.borrow();
+        let mut slot_icons = self.slot_icons.borrow_mut();
+        if slot_icons.len() != slots.len() {
+            slot_icons.resize(slots.len(), None);
+        }
+        for (index, (slot, area)) in slots.iter().enumerate() {
+            if area.bottom < scroll || area.top > scroll + view {
+                continue;
+            }
+            if slot_icons[index].is_some() {
+                continue;
+            }
+            if let Slot::Row(item) | Slot::Cell(item) = *slot {
+                slot_icons[index] = Some(self.request_icon(&items[item]));
+            }
+        }
+    }
+
+    fn current_pill_rect(&self, top: f32, scroll: f32) -> Option<D2D_RECT_F> {
+        let area = self.highlight.get()?;
+        let [left, t, right, b] = self.highlight_speed.get();
+        let along_x = stretch((left + right) / 2.0, 10.0);
+        let along_y = stretch((t + b) / 2.0, 10.0);
+        let origin = top - scroll;
+        Some(D2D_RECT_F {
+            left: area.left - along_x / 2.0 + along_y * PINCH,
+            top: area.top - along_y / 2.0 + along_x * PINCH + origin,
+            right: area.right + along_x / 2.0 - along_y * PINCH,
+            bottom: area.bottom + along_y / 2.0 - along_x * PINCH + origin,
+        })
+    }
+
+    fn pill_dirty_rect(&self, top: f32, bottom: f32, scroll: f32) -> Option<D2D_RECT_F> {
+        let list_clip = rect(0.0, top, WIDTH, (bottom - 1.0 - top).max(0.0));
+        if list_clip.bottom <= list_clip.top {
+            return None;
+        }
+        let mut bounds: Option<D2D_RECT_F> = None;
+        let mut include = |r: D2D_RECT_F| {
+            let expanded = D2D_RECT_F {
+                left: r.left - 4.0,
+                top: r.top - 4.0,
+                right: r.right + 4.0,
+                bottom: r.bottom + 4.0,
+            };
+            bounds = Some(match bounds {
+                Some(acc) => D2D_RECT_F {
+                    left: acc.left.min(expanded.left),
+                    top: acc.top.min(expanded.top),
+                    right: acc.right.max(expanded.right),
+                    bottom: acc.bottom.max(expanded.bottom),
+                },
+                None => expanded,
+            });
+        };
+        if let Some(prev) = self.last_pill_rect.get() {
+            include(prev);
+        }
+        if let Some(cur) = self.current_pill_rect(top, scroll) {
+            include(cur);
+        }
+        let origin = top - scroll;
+        let shift = |area: D2D_RECT_F| D2D_RECT_F {
+            left: area.left,
+            top: area.top + origin,
+            right: area.right,
+            bottom: area.bottom + origin,
+        };
+        let slots = self.slots.borrow();
+        let selected = self.selected.get();
+        if let Some((_, area)) = slots.get(selected) {
+            include(shift(*area));
+        }
+        if let Some(prev_sel) = self.last_selected.get()
+            && prev_sel != selected
+            && let Some((_, area)) = slots.get(prev_sel)
+        {
+            include(shift(*area));
+        }
+        for (press, _) in self.pressed.borrow().iter() {
+            if let Press::Slot(idx) = *press
+                && let Some((_, area)) = slots.get(idx)
+            {
+                include(shift(*area));
+            }
+        }
+        for &idx in self.last_pressed_slots.borrow().iter() {
+            if let Some((_, area)) = slots.get(idx) {
+                include(shift(*area));
+            }
+        }
+        let bounds = bounds?;
+        let clipped = D2D_RECT_F {
+            left: bounds.left.max(list_clip.left),
+            top: bounds.top.max(list_clip.top),
+            right: bounds.right.min(list_clip.right),
+            bottom: bounds.bottom.min(list_clip.bottom),
+        };
+        (clipped.right > clipped.left && clipped.bottom > clipped.top).then_some(clipped)
+    }
+
     fn render(&self) {
+        self.render_region(Dirty::Full);
+    }
+
+    fn render_region(&self, mut dirty: Dirty) {
         if self.scene.borrow().is_none() || self.dragging.get() {
             return;
         }
@@ -3809,12 +4191,38 @@ impl Ui {
         let scale = self.scale();
         let panel = self.panel_visible();
         let alpha = self.panel_alpha();
-        self.last_panel_alpha.set(alpha);
         let bottom = self.sheet_bottom();
         let tint = self.glass_tint(theme);
         let (fade, zoom) = self.presence();
         let refracting =
             uses_lens(theme) && self.scene.borrow().as_ref().is_some_and(Scene::refracts);
+        let surface_valid = self
+            .scene
+            .borrow()
+            .as_ref()
+            .is_some_and(Scene::surface_valid);
+        if self.needs_full.get() || !surface_valid {
+            dirty = Dirty::Full;
+        }
+        match dirty {
+            Dirty::Gear => {
+                if !self.settings_button_visible() {
+                    return;
+                }
+                if !refracting {
+                    dirty = Dirty::Full;
+                }
+            }
+            Dirty::List { .. } => {
+                if !panel || alpha < 0.999 || bottom <= PANEL_TOP {
+                    dirty = Dirty::Full;
+                }
+            }
+            Dirty::Full | Dirty::Caret => {}
+        }
+        if dirty == Dirty::Full {
+            self.last_panel_alpha.set(alpha);
+        }
         let sheet_radius = PANEL_RADIUS.min((bottom - PANEL_TOP).max(0.0) / 2.0);
         if let Some(scene) = self.scene.borrow_mut().as_mut() {
             if theme.glass && !refracting {
@@ -3850,29 +4258,72 @@ impl Ui {
                 },
             );
         }
-        let keys: Vec<(usize, String)> = if panel {
-            let scroll = self.scroll_now.get();
-            let view = self.list_height();
-            let slots = self.slots.borrow();
-            let items = self.items.borrow();
-            slots
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, area))| area.bottom >= scroll && area.top <= scroll + view)
-                .filter_map(|(index, (slot, _))| match slot {
-                    Slot::Row(item) | Slot::Cell(item) => {
-                        Some((index, self.request_icon(&items[*item])))
-                    }
-                    _ => None,
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let chips = self.has_chips();
-        if !chips {
-            self.chip_rects.borrow_mut().clear();
+        let scroll = self.scroll_now.get();
+        if panel && !matches!(dirty, Dirty::Caret | Dirty::Gear) {
+            self.ensure_visible_icons(scroll, self.list_height());
         }
+        let chips = self.has_chips();
+        if dirty == Dirty::Full {
+            if chips {
+                let areas = self.fonts.borrow().chip_areas.clone();
+                self.chip_rects.replace(areas);
+            } else {
+                self.chip_rects.borrow_mut().clear();
+            }
+        }
+        let list_top = self.list_top();
+        let (dirty_px, list_dirty_dip) = match dirty {
+            Dirty::Full => (None, None),
+            Dirty::Caret => {
+                let right_limit = if self.settings_button_visible() {
+                    WIDTH - 58.0
+                } else {
+                    WIDTH - FIELD_X + 4.0
+                };
+                let band = rect(
+                    FIELD_X - 4.0,
+                    16.0,
+                    right_limit - (FIELD_X - 4.0),
+                    BAR - 32.0,
+                );
+                (Some(dip_to_surface_rect(band, scale)), None)
+            }
+            Dirty::Gear => {
+                let box_rect = rect(WIDTH - 60.0, BAR / 2.0 - 22.0, 44.0, 44.0);
+                (Some(dip_to_surface_rect(box_rect, scale)), None)
+            }
+            Dirty::List { pill_only } => {
+                let list_clip = rect(0.0, list_top, WIDTH, (bottom - 1.0 - list_top).max(0.0));
+                if list_clip.bottom <= list_clip.top {
+                    return;
+                }
+                let sub = if pill_only {
+                    let Some(sub) = self.pill_dirty_rect(list_top, bottom, scroll) else {
+                        return;
+                    };
+                    sub
+                } else {
+                    list_clip
+                };
+                let clip_px = windows::Win32::Foundation::RECT {
+                    left: ((list_clip.left + SHADOW_PAD) * scale).floor() as i32,
+                    top: ((list_clip.top + SHADOW_PAD) * scale).floor() as i32,
+                    right: ((list_clip.right + SHADOW_PAD) * scale).ceil() as i32,
+                    bottom: ((list_clip.bottom + SHADOW_PAD) * scale).ceil() as i32,
+                };
+                let raw = dip_to_surface_rect(sub, scale);
+                let clamped = windows::Win32::Foundation::RECT {
+                    left: raw.left.max(clip_px.left),
+                    top: raw.top.max(clip_px.top),
+                    right: raw.right.min(clip_px.right),
+                    bottom: raw.bottom.min(clip_px.bottom),
+                };
+                if clamped.right <= clamped.left || clamped.bottom <= clamped.top {
+                    return;
+                }
+                (Some(clamped), Some(sub))
+            }
+        };
         let scene = self.scene.borrow();
         let Some(scene) = scene.as_ref() else {
             return;
@@ -3883,98 +4334,225 @@ impl Ui {
             None
         };
         let glass = refracting.then(|| self.glass_frame(theme, tint, bottom, alpha, pointer));
-        let result = scene.draw(scale, glass.as_ref(), |context| {
+        let result = scene.draw_region(scale, dirty_px, glass.as_ref(), |context| {
             let mut base = Matrix3x2::identity();
             unsafe {
                 context.GetTransform(&mut base);
                 context.SetTransform(&(Matrix3x2::translation(SHADOW_PAD, SHADOW_PAD) * base));
                 context.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             }
-            let painter = Painter::new(context, theme)?;
+            let painter = {
+                let mut cache = self.paint_cache.borrow_mut();
+                if cache.is_none() {
+                    *cache = Some(PaintCache::new(context, theme)?);
+                }
+                Painter::cached(context, theme, cache.as_ref().unwrap())
+            };
             let bar = rect(0.0, 0.0, WIDTH, BAR);
-            if !refracting && !theme.high_contrast {
-                painter.shadow(bar, BAR / 2.0);
-            }
-            if !theme.glass {
-                painter.round(bar, BAR / 2.0, theme.bar_top)?;
-            }
-            if !refracting {
-                let fill = painter.gradient(
-                    (0.0, 0.0),
-                    (0.0, BAR),
-                    &[(0.0, theme.bar_top), (1.0, theme.bar_bottom)],
-                )?;
-                painter.round_with(bar, BAR / 2.0, &fill);
-            }
-            if theme.liquid && !refracting {
-                let sheen = painter.gradient(
-                    (0.0, 0.0),
-                    (0.0, BAR),
-                    &[
-                        (0.0, color(1.0, 1.0, 1.0, 0.11)),
-                        (0.28, color(1.0, 1.0, 1.0, 0.04)),
-                        (0.62, color(1.0, 1.0, 1.0, 0.008)),
-                        (1.0, color(1.0, 1.0, 1.0, 0.0)),
-                    ],
-                )?;
-                painter.round_with(bar, BAR / 2.0, &sheen);
-            }
-            if theme.rim_strength > 0.0 && !refracting {
-                painter.rim(bar, BAR / 2.0, theme.rim_strength, pointer)?;
-            }
-            self.draw_field(&painter)?;
-            if panel && alpha > 0.0 {
-                let fade_panel = alpha < 0.999;
-                if fade_panel {
-                    painter.push_opacity(alpha, None);
-                }
-                let sheet = rect(0.0, PANEL_TOP, WIDTH, (bottom - PANEL_TOP).max(0.0));
-                if !refracting && !theme.high_contrast {
-                    painter.shadow(sheet, sheet_radius);
-                }
-                if !theme.glass {
-                    painter.round(sheet, sheet_radius, theme.panel)?;
-                }
-                if theme.liquid && !refracting {
-                    let sheen = painter.gradient(
-                        (0.0, sheet.top),
-                        (0.0, sheet.bottom),
-                        &[
-                            (0.0, color(1.0, 1.0, 1.0, 0.075)),
-                            (0.22, color(1.0, 1.0, 1.0, 0.025)),
-                            (0.55, color(1.0, 1.0, 1.0, 0.005)),
-                            (1.0, color(1.0, 1.0, 1.0, 0.0)),
-                        ],
-                    )?;
-                    painter.round_with(sheet, sheet_radius, &sheen);
-                }
-                if theme.rim_strength > 0.0 && !refracting {
-                    painter.rim(sheet, sheet_radius, theme.rim_strength, pointer)?;
-                }
-                if bottom > PANEL_TOP {
-                    painter.clip_aliased(sheet);
-                    if chips {
-                        self.draw_chips(&painter)?;
+            match dirty {
+                Dirty::Caret => {
+                    if !theme.glass {
+                        painter.round(bar, BAR / 2.0, theme.bar_top)?;
                     }
-                    self.draw_rows(&painter, &keys, bottom)?;
+                    if !refracting {
+                        let fill = painter.gradient(
+                            (0.0, 0.0),
+                            (0.0, BAR),
+                            &[(0.0, theme.bar_top), (1.0, theme.bar_bottom)],
+                        )?;
+                        painter.round_with(bar, BAR / 2.0, &fill);
+                    }
+                    if theme.liquid && !refracting {
+                        let sheen = painter.gradient(
+                            (0.0, 0.0),
+                            (0.0, BAR),
+                            &[
+                                (0.0, color(1.0, 1.0, 1.0, 0.11)),
+                                (0.28, color(1.0, 1.0, 1.0, 0.04)),
+                                (0.62, color(1.0, 1.0, 1.0, 0.008)),
+                                (1.0, color(1.0, 1.0, 1.0, 0.0)),
+                            ],
+                        )?;
+                        painter.round_with(bar, BAR / 2.0, &sheen);
+                    }
+                    self.draw_field(&painter, false)?;
+                }
+                Dirty::Gear => {
+                    self.draw_gear(&painter)?;
+                }
+                Dirty::List { .. } => {
+                    let sheet = rect(0.0, PANEL_TOP, WIDTH, (bottom - PANEL_TOP).max(0.0));
+                    if !refracting && !theme.high_contrast {
+                        painter.shadow(sheet, sheet_radius);
+                    }
+                    if !theme.glass {
+                        painter.round(sheet, sheet_radius, theme.panel)?;
+                    }
+                    if theme.liquid && !refracting {
+                        let sheen = painter.gradient(
+                            (0.0, sheet.top),
+                            (0.0, sheet.bottom),
+                            &[
+                                (0.0, color(1.0, 1.0, 1.0, 0.075)),
+                                (0.22, color(1.0, 1.0, 1.0, 0.025)),
+                                (0.55, color(1.0, 1.0, 1.0, 0.005)),
+                                (1.0, color(1.0, 1.0, 1.0, 0.0)),
+                            ],
+                        )?;
+                        painter.round_with(sheet, sheet_radius, &sheen);
+                    }
+                    if theme.rim_strength > 0.0 && !refracting {
+                        painter.rim(sheet, sheet_radius, theme.rim_strength, pointer)?;
+                    }
+                    painter.clip_aliased(sheet);
+                    self.draw_rows(&painter, bottom, list_dirty_dip)?;
                     painter.unclip();
                 }
-                if fade_panel {
-                    painter.pop();
+                Dirty::Full => {
+                    if !refracting && !theme.high_contrast {
+                        painter.shadow(bar, BAR / 2.0);
+                    }
+                    if !theme.glass {
+                        painter.round(bar, BAR / 2.0, theme.bar_top)?;
+                    }
+                    if !refracting {
+                        let fill = painter.gradient(
+                            (0.0, 0.0),
+                            (0.0, BAR),
+                            &[(0.0, theme.bar_top), (1.0, theme.bar_bottom)],
+                        )?;
+                        painter.round_with(bar, BAR / 2.0, &fill);
+                    }
+                    if theme.liquid && !refracting {
+                        let sheen = painter.gradient(
+                            (0.0, 0.0),
+                            (0.0, BAR),
+                            &[
+                                (0.0, color(1.0, 1.0, 1.0, 0.11)),
+                                (0.28, color(1.0, 1.0, 1.0, 0.04)),
+                                (0.62, color(1.0, 1.0, 1.0, 0.008)),
+                                (1.0, color(1.0, 1.0, 1.0, 0.0)),
+                            ],
+                        )?;
+                        painter.round_with(bar, BAR / 2.0, &sheen);
+                    }
+                    if theme.rim_strength > 0.0 && !refracting {
+                        painter.rim(bar, BAR / 2.0, theme.rim_strength, pointer)?;
+                    }
+                    self.draw_field(&painter, true)?;
+                    if panel && alpha > 0.0 {
+                        let fade_panel = alpha < 0.999;
+                        let sheet = rect(0.0, PANEL_TOP, WIDTH, (bottom - PANEL_TOP).max(0.0));
+                        if fade_panel {
+                            let layer_bounds = rect(
+                                -SHADOW_PAD,
+                                PANEL_TOP - SHADOW_PAD,
+                                WIDTH + SHADOW_PAD * 2.0,
+                                (bottom - PANEL_TOP).max(0.0) + SHADOW_PAD * 2.0,
+                            );
+                            painter.push_opacity(alpha, None, Some(layer_bounds));
+                        }
+                        if !refracting && !theme.high_contrast {
+                            painter.shadow(sheet, sheet_radius);
+                        }
+                        if !theme.glass {
+                            painter.round(sheet, sheet_radius, theme.panel)?;
+                        }
+                        if theme.liquid && !refracting {
+                            let sheen = painter.gradient(
+                                (0.0, sheet.top),
+                                (0.0, sheet.bottom),
+                                &[
+                                    (0.0, color(1.0, 1.0, 1.0, 0.075)),
+                                    (0.22, color(1.0, 1.0, 1.0, 0.025)),
+                                    (0.55, color(1.0, 1.0, 1.0, 0.005)),
+                                    (1.0, color(1.0, 1.0, 1.0, 0.0)),
+                                ],
+                            )?;
+                            painter.round_with(sheet, sheet_radius, &sheen);
+                        }
+                        if theme.rim_strength > 0.0 && !refracting {
+                            painter.rim(sheet, sheet_radius, theme.rim_strength, pointer)?;
+                        }
+                        if bottom > PANEL_TOP {
+                            painter.clip_aliased(sheet);
+                            if chips {
+                                self.draw_chips(&painter)?;
+                            }
+                            self.draw_rows(&painter, bottom, None)?;
+                            painter.unclip();
+                        }
+                        if fade_panel {
+                            painter.pop();
+                        }
+                    }
                 }
             }
             Ok(())
         });
-        if result.is_err() {
+        if result.is_ok() {
+            if !matches!(dirty, Dirty::Caret | Dirty::Gear) {
+                if panel {
+                    self.last_pill_rect
+                        .set(self.current_pill_rect(list_top, scroll));
+                    self.last_selected.set(Some(self.selected.get()));
+                    let mut prev_pressed = self.last_pressed_slots.borrow_mut();
+                    prev_pressed.clear();
+                    for (press, _) in self.pressed.borrow().iter() {
+                        if let Press::Slot(idx) = *press {
+                            prev_pressed.push(idx);
+                        }
+                    }
+                } else {
+                    self.last_pill_rect.set(None);
+                    self.last_selected.set(None);
+                    self.last_pressed_slots.borrow_mut().clear();
+                }
+            }
+            if dirty == Dirty::Full {
+                self.needs_full.set(false);
+                unsafe { ValidateRect(self.hwnd.get(), null()) };
+            }
+        } else {
             self.stop_live();
+            self.paint_cache.borrow_mut().take();
             let _ = scene.recover();
             self.retry_live();
             self.icons.borrow_mut().clear();
+            self.slot_icons.borrow_mut().clear();
             self.invalidate();
         }
     }
 
-    fn draw_field(&self, painter: &Painter) -> windows::core::Result<()> {
+    fn draw_gear(&self, painter: &Painter) -> windows::core::Result<()> {
+        let theme = painter.theme;
+        let cx = WIDTH - 38.0;
+        let cy = BAR / 2.0;
+        let hover = self.gear.get().x.clamp(0.0, 1.0);
+        let button = rect(cx - 16.0, cy - 16.0, 32.0, 32.0);
+        let saved = painter.zoom(button, self.press_scale(Press::Gear));
+        if hover > 0.0 {
+            let mut halo = if theme.high_contrast {
+                theme.selection
+            } else if theme.dark {
+                color(1.0, 1.0, 1.0, 0.14)
+            } else {
+                color(0.0, 0.0, 0.0, 0.08)
+            };
+            halo.a *= hover;
+            painter.round(button, 16.0, halo)?;
+        }
+        let resting = D2D1_COLOR_F {
+            a: theme.muted.a * 0.85,
+            ..theme.muted
+        };
+        let icon_color = blend(resting, theme.text, hover);
+        painter.symbol(Symbol::Gear, cx, cy, GEAR_SIZE, icon_color)?;
+        painter.restore(&saved);
+        Ok(())
+    }
+
+    fn draw_field(&self, painter: &Painter, draw_gear: bool) -> windows::core::Result<()> {
         let fonts = self.fonts.borrow();
         let field = self.field.borrow();
         let theme = painter.theme;
@@ -3998,47 +4576,63 @@ impl Ui {
                     caret_color,
                 )?;
             }
-            let placeholder = match self.mode.get() {
-                Mode::Search => strings(self.lang.get()).placeholder,
-                Mode::Apps => self.mode_name(0),
-                Mode::Files => self.mode_name(1),
-                Mode::Actions => self.mode_name(2),
+            let placeholder_idx = match self.mode.get() {
+                Mode::Search => 0,
+                Mode::Apps => 1,
+                Mode::Files => 2,
+                Mode::Actions => 3,
             };
-            let layout = fonts.layout(&utf16(placeholder), &fonts.field, width - 36.0, BAR)?;
-            painter.text(&layout, left, 0.0, theme.placeholder)?;
-            let cx = WIDTH - 38.0;
-            let cy = BAR / 2.0;
-            let hover = self.gear.get().x.clamp(0.0, 1.0);
-            let button = rect(cx - 16.0, cy - 16.0, 32.0, 32.0);
-            let saved = painter.zoom(button, self.press_scale(Press::Gear));
-            if hover > 0.0 {
-                let mut halo = if theme.high_contrast {
-                    theme.selection
-                } else if theme.dark {
-                    color(1.0, 1.0, 1.0, 0.14)
-                } else {
-                    color(0.0, 0.0, 0.0, 0.08)
-                };
-                halo.a *= hover;
-                painter.round(button, 16.0, halo)?;
+            painter.text(
+                &fonts.placeholders[placeholder_idx],
+                left,
+                0.0,
+                theme.placeholder,
+            )?;
+            if draw_gear {
+                self.draw_gear(painter)?;
             }
-            let resting = D2D1_COLOR_F {
-                a: theme.muted.a * 0.85,
-                ..theme.muted
-            };
-            let icon_color = blend(resting, theme.text, hover);
-            painter.symbol(Symbol::Gear, cx, cy, GEAR_SIZE, icon_color)?;
-            painter.restore(&saved);
             return Ok(());
         }
         let caret = field.end;
-        let mut shown = field.text[..caret].to_vec();
-        shown.extend_from_slice(&field.composition);
-        shown.extend_from_slice(&field.text[caret..]);
-        let layout = fonts.layout(&shown, &fonts.field, 100_000.0, BAR)?;
         let caret_at = caret + field.composition.len();
-        let caret_x = position_x(&layout, caret_at)?;
-        let text_width = text_width(&layout)?;
+        let completion = {
+            drop(field);
+            self.completion()
+        };
+        let field = self.field.borrow();
+        let mut cache_slot = self.field_cache.borrow_mut();
+        let needs_rebuild = cache_slot.as_ref().is_none_or(|c| {
+            c.caret != caret || c.text != field.text || c.composition != field.composition
+        });
+        if needs_rebuild {
+            let mut shown = Vec::with_capacity(field.text.len() + field.composition.len());
+            shown.extend_from_slice(&field.text[..caret]);
+            shown.extend_from_slice(&field.composition);
+            shown.extend_from_slice(&field.text[caret..]);
+            let layout = fonts.layout(&shown, &fonts.field, 100_000.0, BAR)?;
+            let caret_x = position_x(&layout, caret_at)?;
+            let text_w = text_width(&layout)?;
+            *cache_slot = Some(FieldCache {
+                text: field.text.clone(),
+                composition: field.composition.clone(),
+                caret,
+                layout,
+                caret_x,
+                text_width: text_w,
+                completion_text: None,
+                completion_layout: None,
+            });
+        }
+        let cached = cache_slot.as_mut().unwrap();
+        if cached.completion_text != completion {
+            cached.completion_layout = match &completion {
+                Some(rest) => Some(fonts.layout(&utf16(rest), &fonts.field, 100_000.0, BAR)?),
+                None => None,
+            };
+            cached.completion_text = completion.clone();
+        }
+        let caret_x = cached.caret_x;
+        let text_w = cached.text_width;
         let mut scroll = self.field_scroll.get();
         if caret_x - scroll > width - 3.0 {
             scroll = caret_x - width + 3.0;
@@ -4046,13 +4640,13 @@ impl Ui {
         if caret_x < scroll {
             scroll = caret_x;
         }
-        scroll = scroll.clamp(0.0, (text_width - width + 3.0).max(0.0));
+        scroll = scroll.clamp(0.0, (text_w - width + 3.0).max(0.0));
         self.field_scroll.set(scroll);
         painter.clip(rect(left - 2.0, 0.0, width + 4.0, BAR));
         let x = left - scroll;
         if field.start != field.end && field.composition.is_empty() {
-            let a = position_x(&layout, field.start)?;
-            let b = position_x(&layout, field.end)?;
+            let a = position_x(&cached.layout, field.start)?;
+            let b = position_x(&cached.layout, field.end)?;
             let mut color = theme.accent;
             color.a = 0.45;
             painter.fill(
@@ -4060,16 +4654,14 @@ impl Ui {
                 color,
             )?;
         }
-        painter.text(&layout, x, 0.0, theme.field_text)?;
+        painter.text(&cached.layout, x, 0.0, theme.field_text)?;
         if !field.composition.is_empty() {
-            let a = position_x(&layout, caret)?;
-            let b = position_x(&layout, caret_at)?;
+            let a = position_x(&cached.layout, caret)?;
+            let b = position_x(&cached.layout, caret_at)?;
             painter.fill(rect(x + a, BAR / 2.0 + 14.0, b - a, 1.5), theme.field_text)?;
         }
-        let completion = self.completion();
-        if let Some(rest) = &completion {
-            let rest = fonts.layout(&utf16(rest), &fonts.field, 100_000.0, BAR)?;
-            painter.text(&rest, x + text_width, 0.0, theme.placeholder)?;
+        if let Some(rest) = &cached.completion_layout {
+            painter.text(rest, x + text_w, 0.0, theme.placeholder)?;
         }
         self.place_ime(x + caret_x);
         if blinking && field.start == field.end && completion.is_none() {
@@ -4083,13 +4675,18 @@ impl Ui {
     }
 
     fn place_ime(&self, x: f32) {
+        let key = (self.px(x), self.dpi.get());
+        if self.last_ime.get() == Some(key) {
+            return;
+        }
         let edit = self.edit.get();
         let context = unsafe { ImmGetContext(edit) };
         if context.is_null() {
             return;
         }
+        self.last_ime.set(Some(key));
         let point = POINT {
-            x: self.px(x) - EDIT_OFFSET,
+            x: key.0 - EDIT_OFFSET,
             y: self.px(BAR / 2.0 + 18.0) - self.px(BAR / 2.0 - 17.0),
         };
         let composition = COMPOSITIONFORM {
@@ -4112,9 +4709,8 @@ impl Ui {
 
     fn draw_chips(&self, painter: &Painter) -> windows::core::Result<()> {
         let fonts = self.fonts.borrow();
-        let lang = self.lang.get();
         let theme = painter.theme;
-        let areas = chip_rects(&fonts, lang)?;
+        let areas = &fonts.chip_areas;
         let morph = self.morph.get();
         let glow = morph.alpha.x.clamp(0.0, 1.0);
         let spread = stretch((morph.left.v + morph.right.v) / 2.0, 10.0);
@@ -4152,16 +4748,12 @@ impl Ui {
             painter.round(pill, CHIP_HALF, fill)?;
             painter.restore(&saved);
         }
-        for (index, (category, &area)) in CHIPS.iter().zip(&areas).enumerate() {
-            let label = utf16(category.chip(lang));
+        for (index, (&area, layout)) in areas.iter().zip(&fonts.chip_layouts).enumerate() {
             let saved = painter.zoom(area, self.press_scale(Press::Chip(index)));
-            let width = area.right - area.left;
-            let layout = fonts.layout(&label, &fonts.chip, width, CHIP_HALF * 2.0)?;
             let ink = blend(theme.text, theme.selected_text, overlap(area));
-            painter.text(&layout, area.left, area.top, ink)?;
+            painter.text(layout, area.left, area.top, ink)?;
             painter.restore(&saved);
         }
-        self.chip_rects.replace(areas);
         Ok(())
     }
 
@@ -4244,14 +4836,11 @@ impl Ui {
     ) -> windows::core::Result<()> {
         let fonts = self.fonts.borrow();
         let theme = painter.theme;
-        let name = self.mode_name(index);
         let (modifier, key) = MODE_SHORTCUTS[index];
         let middle = (area.top + area.bottom) / 2.0;
         mode_tile(painter, index, area)?;
         let x = area.left + 58.0;
-        let height = area.bottom - area.top;
-        let title = fonts.layout(&utf16(name), &fonts.title, area.right - 110.0 - x, height)?;
-        painter.text(&title, x, area.top, theme.text)?;
+        painter.text(&fonts.mode_titles[index], x, area.top, theme.text)?;
         let right = painter.keycap(&fonts, key, area.right - 16.0, middle)?;
         let _ = painter.keycap(&fonts, modifier, right - 4.0, middle)?;
         Ok(())
@@ -4361,7 +4950,7 @@ impl Ui {
         painter: &Painter,
         icons: &mut HashMap<String, Icon>,
         key: &str,
-        item: &Candidate,
+        (item_index, item): (usize, &Candidate),
         area: D2D_RECT_F,
     ) -> windows::core::Result<()> {
         let fonts = self.fonts.borrow();
@@ -4369,36 +4958,45 @@ impl Ui {
         let icon = rect(middle - APP_ICON / 2.0, area.top + 10.0, APP_ICON, APP_ICON);
         self.draw_icon(painter, icons, key, icon, &item.name)?;
         let width = area.right - area.left - 8.0;
-        let name = fonts.layout(&utf16(&item.name), &fonts.cell, width, 18.0)?;
-        painter.text(&name, area.left + 4.0, area.top + 78.0, painter.theme.text)
+        let mut cache = self.cell_cache.borrow_mut();
+        let name = match cache.entry(item_index) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(fonts.layout(&utf16(&item.name), &fonts.cell, width, 18.0)?)
+            }
+        };
+        painter.text(name, area.left + 4.0, area.top + 78.0, painter.theme.text)
     }
 
     fn draw_rows(
         &self,
         painter: &Painter,
-        keys: &[(usize, String)],
         bottom: f32,
+        dirty_dip: Option<D2D_RECT_F>,
     ) -> windows::core::Result<()> {
         let fonts = self.fonts.borrow();
-        let text = strings(self.lang.get());
         let theme = painter.theme;
         let top = self.list_top();
         if bottom - 1.0 <= top {
             return Ok(());
         }
-        painter.clip_aliased(rect(0.0, top, WIDTH, bottom - 1.0 - top));
+        let list_clip = rect(0.0, top, WIDTH, bottom - 1.0 - top);
+        painter.clip_aliased(list_clip);
         let scroll = self.scroll_now.get();
         let edge = scroll > 0.5;
         if edge {
-            let mask = painter.gradient(
-                (0.0, top),
-                (0.0, top + EDGE_FADE),
-                &[
-                    (0.0, color(0.0, 0.0, 0.0, 0.0)),
-                    (1.0, color(0.0, 0.0, 0.0, 1.0)),
-                ],
-            )?;
-            painter.push_opacity(1.0, Some(&mask.cast()?));
+            unsafe {
+                painter.edge_mask.SetStartPoint(Vector2 { X: 0.0, Y: top });
+                painter.edge_mask.SetEndPoint(Vector2 {
+                    X: 0.0,
+                    Y: top + EDGE_FADE,
+                });
+            }
+            painter.push_opacity(
+                1.0,
+                Some(&painter.edge_mask.cast()?),
+                Some(dirty_dip.unwrap_or(list_clip)),
+            );
         }
         let origin = top - scroll;
         let shift = |area: D2D_RECT_F| D2D_RECT_F {
@@ -4406,6 +5004,15 @@ impl Ui {
             top: area.top + origin,
             right: area.right,
             bottom: area.bottom + origin,
+        };
+        let overlaps_dirty = |area: D2D_RECT_F| match dirty_dip {
+            Some(d) => {
+                area.bottom + 4.0 >= d.top
+                    && area.top - 4.0 <= d.bottom
+                    && area.right + 4.0 >= d.left
+                    && area.left - 4.0 <= d.right
+            }
+            None => true,
         };
         let slots = self.slots.borrow();
         let items = self.items.borrow();
@@ -4420,45 +5027,66 @@ impl Ui {
                 right: area.right + along_x / 2.0 - along_y * PINCH,
                 bottom: area.bottom + along_y / 2.0 - along_x * PINCH,
             });
-            let radius = slot.radius(area);
-            let lens = self.lens_alpha.get().x.clamp(0.0, 1.0);
-            let mut fill = theme.selection;
-            fill.a *= lens;
-            let saved = painter.zoom(long, self.press_scale(Press::Slot(selected)));
-            painter.round(long, radius, fill)?;
-            if theme.liquid {
-                painter.rim(long, radius, 0.45 * lens, None)?;
+            if overlaps_dirty(long) {
+                let radius = slot.radius(area);
+                let lens = self.lens_alpha.get().x.clamp(0.0, 1.0);
+                let mut fill = theme.selection;
+                fill.a *= lens;
+                let saved = painter.zoom(long, self.press_scale(Press::Slot(selected)));
+                painter.round(long, radius, fill)?;
+                if theme.liquid {
+                    painter.rim(long, radius, 0.45 * lens, None)?;
+                }
+                painter.restore(&saved);
             }
-            painter.restore(&saved);
         }
-        for (position, (slot, area)) in slots.iter().enumerate() {
-            let area = shift(*area);
-            if area.bottom < top || area.top > bottom {
+        let slot_icons = self.slot_icons.borrow();
+        let mut icons = self.icons.borrow_mut();
+        let pointed = self.highlight.get().is_some() && theme.high_contrast;
+        for (position, (slot, raw_area)) in slots.iter().enumerate() {
+            let area = shift(*raw_area);
+            if area.bottom < top || area.top > bottom || !overlaps_dirty(area) {
                 continue;
             }
             let saved = painter.zoom(area, self.press_scale(Press::Slot(position)));
-            match slot {
-                Slot::Mode(index) => self.draw_mode(painter, *index, area)?,
-                Slot::Head => {
-                    let heading = match slots.get(position + 1) {
-                        Some((Slot::Row(next), _)) if self.mode.get() == Mode::Actions => {
-                            items.get(*next).map_or("", |item| item.detail.as_str())
-                        }
-                        Some((Slot::Row(next), _))
-                            if items.get(*next).is_some_and(|item| item.kind == Kind::Web) =>
-                        {
-                            text.head_web
-                        }
-                        _ => text.head_recent,
-                    };
-                    let layout = fonts.layout(
-                        &utf16(heading),
-                        &fonts.head,
-                        area.right - area.left - 20.0,
-                        area.bottom - area.top - 8.0,
-                    )?;
-                    painter.text(&layout, area.left + 10.0, area.top + 8.0, theme.muted)?;
-                }
+            match *slot {
+                Slot::Mode(index) => self.draw_mode(painter, index, area)?,
+                Slot::Head => match slots.get(position + 1) {
+                    Some((Slot::Row(next), _)) if self.mode.get() == Mode::Actions => {
+                        let heading = items.get(*next).map_or("", |item| item.detail.as_str());
+                        let mut cache = self.head_cache.borrow_mut();
+                        let layout = if let Some(existing) = cache.get(heading) {
+                            existing
+                        } else {
+                            let created = fonts.layout(
+                                &utf16(heading),
+                                &fonts.head,
+                                area.right - area.left - 20.0,
+                                area.bottom - area.top - 8.0,
+                            )?;
+                            cache.entry(heading.to_owned()).or_insert(created)
+                        };
+                        painter.text(layout, area.left + 10.0, area.top + 8.0, theme.muted)?;
+                    }
+                    Some((Slot::Row(next), _))
+                        if items.get(*next).is_some_and(|item| item.kind == Kind::Web) =>
+                    {
+                        painter.text(
+                            &fonts.head_web,
+                            area.left + 10.0,
+                            area.top + 8.0,
+                            theme.muted,
+                        )?;
+                    }
+                    _ => {
+                        painter.text(
+                            &fonts.head_recent,
+                            area.left + 10.0,
+                            area.top + 8.0,
+                            theme.muted,
+                        )?;
+                    }
+                },
                 Slot::Rule => painter.fill(
                     area,
                     D2D1_COLOR_F {
@@ -4468,35 +5096,40 @@ impl Ui {
                 )?,
                 Slot::Note => {
                     let message = self.message.borrow();
-                    let layout = fonts.layout(
-                        &utf16(&message),
-                        &fonts.title,
-                        area.right - area.left - 36.0,
-                        ROW,
-                    )?;
-                    painter.text(&layout, area.left + 18.0, area.top, theme.muted)?;
+                    let mut note_cache = self.note_cache.borrow_mut();
+                    let rebuild = note_cache
+                        .as_ref()
+                        .is_none_or(|(cached, _)| cached.as_str() != message.as_str());
+                    if rebuild {
+                        let layout = fonts.layout(
+                            &utf16(&message),
+                            &fonts.title,
+                            area.right - area.left - 36.0,
+                            ROW,
+                        )?;
+                        *note_cache = Some((message.clone(), layout));
+                    }
+                    if let Some((_, layout)) = note_cache.as_ref() {
+                        painter.text(layout, area.left + 18.0, area.top, theme.muted)?;
+                    }
                 }
-                _ => {}
-            }
-            painter.restore(&saved);
-        }
-        let mut icons = self.icons.borrow_mut();
-        let pointed = self.highlight.get().is_some() && theme.high_contrast;
-        for (index, key) in keys {
-            let (slot, area) = slots[*index];
-            let area = shift(area);
-            let saved = painter.zoom(area, self.press_scale(Press::Slot(*index)));
-            match slot {
-                Slot::Row(item) => self.draw_row(
-                    painter,
-                    &mut icons,
-                    key,
-                    (item, &items[item]),
-                    area,
-                    (pointed && *index == selected, *index == selected),
-                )?,
-                Slot::Cell(item) => self.draw_cell(painter, &mut icons, key, &items[item], area)?,
-                _ => {}
+                Slot::Row(item) => {
+                    if let Some(key) = slot_icons.get(position).and_then(Option::as_deref) {
+                        self.draw_row(
+                            painter,
+                            &mut icons,
+                            key,
+                            (item, &items[item]),
+                            area,
+                            (pointed && position == selected, position == selected),
+                        )?;
+                    }
+                }
+                Slot::Cell(item) => {
+                    if let Some(key) = slot_icons.get(position).and_then(Option::as_deref) {
+                        self.draw_cell(painter, &mut icons, key, (item, &items[item]), area)?;
+                    }
+                }
             }
             painter.restore(&saved);
         }
@@ -4511,29 +5144,28 @@ impl Ui {
 struct Painter<'a> {
     context: &'a ID2D1DeviceContext,
     brush: ID2D1SolidColorBrush,
-    glints: ID2D1GradientStopCollection,
+    rim_lit: ID2D1LinearGradientBrush,
+    rim_back: ID2D1LinearGradientBrush,
+    edge_mask: ID2D1LinearGradientBrush,
     theme: Theme,
 }
 
 impl<'a> Painter<'a> {
+    #[cfg(test)]
     fn new(context: &'a ID2D1DeviceContext, theme: Theme) -> windows::core::Result<Self> {
-        let brush = unsafe { context.CreateSolidColorBrush(&theme.text, None) }?;
-        let white = |a| D2D1_COLOR_F {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a,
-        };
-        let glints = stops(
+        let cache = PaintCache::new(context, theme)?;
+        Ok(Self::cached(context, theme, &cache))
+    }
+
+    fn cached(context: &'a ID2D1DeviceContext, theme: Theme, cache: &PaintCache) -> Self {
+        Self {
             context,
-            &[(0.0, white(1.0)), (0.45, white(0.28)), (1.0, white(0.0))],
-        )?;
-        Ok(Self {
-            context,
-            brush,
-            glints,
+            brush: cache.brush.clone(),
+            rim_lit: cache.rim_lit.clone(),
+            rim_back: cache.rim_back.clone(),
+            edge_mask: cache.edge_mask.clone(),
             theme,
-        })
+        }
     }
 
     fn zoom(&self, area: D2D_RECT_F, factor: f32) -> Matrix3x2 {
@@ -4584,11 +5216,7 @@ impl<'a> Painter<'a> {
         right_edge: f32,
         center_y: f32,
     ) -> windows::core::Result<f32> {
-        let layout = fonts.layout(&utf16(label), &fonts.keycap, 120.0, 20.0)?;
-        let content_w = text_width(&layout)?.max(10.0);
-        let width = (content_w + 11.0).max(21.0);
         let height = 20.0;
-        let area = rect(right_edge - width, center_y - height / 2.0, width, height);
         let fill = if self.theme.high_contrast {
             self.theme.chip
         } else if self.theme.dark {
@@ -4603,9 +5231,21 @@ impl<'a> Painter<'a> {
         } else {
             color(0.0, 0.0, 0.0, 0.13)
         };
+        if let Some((centered, width)) = fonts.keycaps.get(label) {
+            let area = rect(right_edge - *width, center_y - height / 2.0, *width, height);
+            self.round(area, 5.5, fill)?;
+            self.outline(area, 5.5, border, 0.9);
+            self.text(centered, area.left, area.top - 0.5, self.theme.muted)?;
+            return Ok(area.left);
+        }
+        let units = utf16(label);
+        let layout = fonts.layout(&units, &fonts.keycap, 120.0, height)?;
+        let content_w = text_width(&layout)?.max(10.0);
+        let width = (content_w + 11.0).max(21.0);
+        let area = rect(right_edge - width, center_y - height / 2.0, width, height);
         self.round(area, 5.5, fill)?;
         self.outline(area, 5.5, border, 0.9);
-        let centered = fonts.layout(&utf16(label), &fonts.keycap, width, height)?;
+        let centered = fonts.layout(&units, &fonts.keycap, width, height)?;
         self.text(&centered, area.left, area.top - 0.5, self.theme.muted)?;
         Ok(area.left)
     }
@@ -4784,15 +5424,32 @@ impl<'a> Painter<'a> {
             ),
         };
         let (bx, by) = (2.0 * cx - kx, 2.0 * cy - ky);
-        let lit = self.linear((kx, ky), (kx + ux * reach, ky + uy * reach), &self.glints)?;
-        let back = self.linear((bx, by), (bx - ux * reach, by - uy * reach), &self.glints)?;
-        for (ring, weight) in [(1.0, 0.85), (2.0, 0.14)] {
+        unsafe {
+            self.rim_lit.SetStartPoint(Vector2 { X: kx, Y: ky });
+            self.rim_lit.SetEndPoint(Vector2 {
+                X: kx + ux * reach,
+                Y: ky + uy * reach,
+            });
+            self.rim_back.SetStartPoint(Vector2 { X: bx, Y: by });
+            self.rim_back.SetEndPoint(Vector2 {
+                X: bx - ux * reach,
+                Y: by - uy * reach,
+            });
+        }
+        let rings: &[(f32, f32)] = if height > 30.0 {
+            &[(1.0, 0.85), (2.0, 0.14)]
+        } else {
+            &[(1.0, 0.85)]
+        };
+        for &(ring, weight) in rings {
             let shape = inset(ring);
             unsafe {
-                lit.SetOpacity((weight * 0.48 * gain).min(1.0));
-                self.context.DrawRoundedRectangle(&shape, &lit, 1.0, None);
-                back.SetOpacity((weight * 0.22 * gain).min(1.0));
-                self.context.DrawRoundedRectangle(&shape, &back, 1.0, None);
+                self.rim_lit.SetOpacity((weight * 0.48 * gain).min(1.0));
+                self.context
+                    .DrawRoundedRectangle(&shape, &self.rim_lit, 1.0, None);
+                self.rim_back.SetOpacity((weight * 0.22 * gain).min(1.0));
+                self.context
+                    .DrawRoundedRectangle(&shape, &self.rim_back, 1.0, None);
             }
         }
         let ambient = D2D1_COLOR_F {
@@ -4844,14 +5501,14 @@ impl<'a> Painter<'a> {
         unsafe { self.context.PopAxisAlignedClip() };
     }
 
-    fn push_opacity(&self, opacity: f32, mask: Option<&ID2D1Brush>) {
+    fn push_opacity(&self, opacity: f32, mask: Option<&ID2D1Brush>, bounds: Option<D2D_RECT_F>) {
         let parameters = D2D1_LAYER_PARAMETERS1 {
-            contentBounds: D2D_RECT_F {
+            contentBounds: bounds.unwrap_or(D2D_RECT_F {
                 left: -1e7,
                 top: -1e7,
                 right: 1e7,
                 bottom: 1e7,
-            },
+            }),
             geometricMask: ManuallyDrop::new(None),
             maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             maskTransform: windows_numerics::Matrix3x2::identity(),
@@ -4896,11 +5553,20 @@ impl<'a> Painter<'a> {
                 bitmap,
                 Some(&area),
                 1.0,
-                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                D2D1_INTERPOLATION_MODE_LINEAR,
                 None,
                 None,
             )
         };
+    }
+}
+
+fn dip_to_surface_rect(r: D2D_RECT_F, scale: f32) -> windows::Win32::Foundation::RECT {
+    windows::Win32::Foundation::RECT {
+        left: ((r.left + SHADOW_PAD) * scale).floor() as i32 - 1,
+        top: ((r.top + SHADOW_PAD) * scale).floor() as i32 - 1,
+        right: ((r.right + SHADOW_PAD) * scale).ceil() as i32 + 1,
+        bottom: ((r.bottom + SHADOW_PAD) * scale).ceil() as i32 + 1,
     }
 }
 
@@ -5077,11 +5743,15 @@ fn icon_source(item: &Candidate) -> (String, Source) {
     }
 }
 
-fn chip_rects(fonts: &Fonts, lang: Language) -> windows::core::Result<Vec<D2D_RECT_F>> {
+fn compute_chip_rects(
+    factory: &IDWriteFactory,
+    format: &IDWriteTextFormat,
+    lang: Language,
+) -> windows::core::Result<Vec<D2D_RECT_F>> {
     let mut text_widths = Vec::with_capacity(CHIPS.len());
     for category in CHIPS {
         let label = utf16(category.chip(lang));
-        let measure = fonts.layout(&label, &fonts.chip, 1000.0, CHIP_HALF * 2.0)?;
+        let measure = unsafe { factory.CreateTextLayout(&label, format, 1000.0, CHIP_HALF * 2.0) }?;
         text_widths.push(text_width(&measure)?);
     }
     let available = WIDTH - 20.0 - PAD;
@@ -5106,6 +5776,15 @@ fn chip_rects(fonts: &Fonts, lang: Language) -> windows::core::Result<Vec<D2D_RE
         x = area.right + gap;
     }
     Ok(areas)
+}
+
+#[cfg(test)]
+fn chip_rects(fonts: &Fonts, lang: Language) -> windows::core::Result<Vec<D2D_RECT_F>> {
+    compute_chip_rects(&fonts.factory, &fonts.chip, lang)
+}
+
+fn capture_lost(hwnd: HWND, new_capture: LPARAM) -> bool {
+    new_capture != hwnd as LPARAM
 }
 
 fn point(l: LPARAM) -> (i32, i32) {
@@ -6921,5 +7600,13 @@ mod tests {
             );
         }
         assert!((sheet.x - target).abs() < 0.5);
+    }
+
+    #[test]
+    fn self_recapture_does_not_cancel_pending_drag() {
+        let hwnd = 0x1234usize as super::HWND;
+        assert!(!super::capture_lost(hwnd, hwnd as super::LPARAM));
+        assert!(super::capture_lost(hwnd, 0));
+        assert!(super::capture_lost(hwnd, 0x5678));
     }
 }

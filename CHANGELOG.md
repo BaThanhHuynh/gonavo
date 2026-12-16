@@ -2,6 +2,80 @@
 
 Each version starts with a short summary, followed by a list of changes, written in every interface language: Vietnamese, English, Simplified Chinese, Japanese, Russian, Korean, Spanish, French and German. Gonavo shows the section that matches its interface language in Settings > Updates, and the release workflow publishes the same section on GitHub Releases.
 
+## v0.2.43
+
+### Tiếng Việt
+
+Giảm mạnh mức tiêu thụ CPU và RAM của giao diện trình khởi chạy khi mở cửa sổ, gõ tìm kiếm, di chuột hay cuộn danh sách, đồng thời khôi phục hoàn toàn tính năng kéo thả tệp và thư mục từ kết quả tìm kiếm sang ứng dụng khác.
+
+- Sửa lỗi mất khả năng kéo thả tệp và nhấp chuột vào kết quả: khi nhấn giữ dòng kết quả, lời gọi `SetCapture` bị lặp lại khiến Windows phát `WM_CAPTURECHANGED` và hủy ngay trạng thái kéo thả trước khi người dùng kịp di chuyển chuột.
+- Thêm cơ chế vẽ lại theo vùng bẩn (dirty-rect) cho thanh nháy con trỏ, nút cài đặt và dải chọn danh sách, giúp giảm CPU khi cửa sổ mở tĩnh xuống gần 0% và cắt hơn 75% CPU khi di chuột hoặc cuộn ở tần số quét 144 Hz.
+- Đệm toàn bộ hình học biểu tượng vector, bút vẽ Direct2D, bố cục chữ DirectWrite tĩnh và động, khóa biểu tượng từng dòng, trạng thái IME và bề mặt kính lỏng khi ẩn/mở lại nhanh, giảm đáng kể tải CPU khi gõ lẫn lượng RAM sử dụng.
+
+### English
+
+Sharply reduced launcher UI CPU and memory usage across opening, typing, hovering and scrolling while fully restoring drag-and-drop for files and folders from search results.
+
+- Fixed broken file drag-and-drop and row clicks caused by a redundant `SetCapture` call on mouse-down that triggered `WM_CAPTURECHANGED` synchronously and immediately cleared the pending drag state.
+- Added partial dirty-rect surface updates for caret blinking, the settings button and row highlight/scroll animations, dropping static-open CPU to near 0% and cutting hover and scroll CPU by over 75% at 144 Hz.
+- Cached vector symbol geometries and tile brushes, Direct2D brushes, static and dynamic DirectWrite text layouts, per-row icon keys, IME positioning and Liquid Glass surfaces/DIBs across quick reopen cycles, cutting typing CPU and launcher RAM usage substantially.
+
+### 简体中文
+
+大幅降低启动器界面在打开窗口、输入搜索、悬停和滚动时的 CPU 与内存占用，同时完整修复从搜索结果拖放文件与文件夹到其他应用的功能。
+
+- 修复点击文件结果时因重复调用 `SetCapture` 同步触发 `WM_CAPTURECHANGED` 导致挂起拖拽状态被立即清除的问题，恢复正常的文件拖放与单击打开。
+- 为光标闪烁、设置按钮与列表高亮及滚动动画引入局部脏矩形重绘，静态打开时 CPU 占用降至接近 0%，144 Hz 下悬停与滚动的 CPU 占用降低超过 75%。
+- 缓存矢量图标几何与画刷、Direct2D 画刷、静态与动态 DirectWrite 文本布局、行图标键、IME 位置以及快速重开时的液态玻璃纹理与截图缓冲区，显著降低输入时的 CPU 消耗和内存占用。
+
+### 日本語
+
+ランチャー画面の起動・入力・ホバー・スクロール時の CPU とメモリ使用量を大幅に削減し、検索結果からのファイルおよびフォルダのドラッグ＆ドロップ機能を完全に復旧しました。
+
+- マウス押下時の重複した `SetCapture` 呼び出しが同期的に `WM_CAPTURECHANGED` を発生させてドラッグ待機状態を即座に解除していた不具合を修正し、ファイルやフォルダのドラッグ＆ドロップとクリック起動を復旧しました。
+- キャレット点滅、設定ボタン、選択ハイライトおよびスクロール描画に部分的なダーティ矩形更新を導入し、静止表示時の CPU 使用率をほぼ 0% に、144 Hz でのホバーおよびスクロール時の CPU 負荷を 75% 以上削減しました。
+- ベクター記号ジオメトリとブラシ、Direct2D ブラシ、静的および動的な DirectWrite テキストレイアウト、行アイコンキー、IME 位置更新、素早い再表示時のリキッドグラス用サーフェスと DIB をキャッシュし、入力時の CPU 負荷とメモリ消費を大きく低減しました。
+
+### Русский
+
+Значительно снижено потребление CPU и памяти интерфейсом лаунчера при открытии, вводе, наведении и прокрутке, а также полностью восстановлено перетаскивание файлов и папок из результатов поиска.
+
+- Исправлена ошибка с неработающим перетаскиванием и кликом по файлам: повторный вызов `SetCapture` при нажатии кнопки мыши синхронно вызывал `WM_CAPTURECHANGED` и мгновенно сбрасывал ожидающее перетаскивание.
+- Добавлена частичная перерисовка изменённых областей для мигания курсора, кнопки настроек, подсветки выбора и прокрутки: нагрузка CPU в статичном открытом состоянии снизилась почти до 0%, а при наведении и прокрутке на 144 Гц более чем на 75%.
+- Кэшированы векторные геометрии и кисти значков, кисти Direct2D, статические и динамические макеты текста DirectWrite, ключи иконок, позиционирование IME, а также буферы «Жидкого стекла» между быстрыми открытиями, что заметно снизило нагрузку CPU при вводе и расход ОЗУ.
+
+### 한국어
+
+런처 창 열기, 입력, 마우스 올리기, 스크롤 시의 UI CPU 및 메모리 사용량을 대폭 줄이고, 검색 결과에서 파일과 폴더를 드래그 앤 드롭하는 기능을 완전히 복구했습니다.
+
+- 마우스 누름 시 중복 호출되던 `SetCapture`가 `WM_CAPTURECHANGED`를 동기 발생시켜 대기 중인 드래그 상태를 즉시 취소하던 문제를 수정해 파일 및 폴더 드래그 앤 드롭과 클릭 실행을 복구했습니다.
+- 커서 깜빡임, 설정 버튼, 선택 하이라이트 및 스크롤 애니메이션에 부분 더티 영역 다시 그리기를 적용해 정지 상태 CPU 사용량을 거의 0%로 낮추고 144 Hz 호버 및 스크롤 CPU 부하를 75% 이상 절감했습니다.
+- 벡터 기호 지오메트리와 브러시, Direct2D 브러시, 정적 및 동적 DirectWrite 텍스트 레이아웃, 행 아이콘 키, IME 위치 갱신 및 빠른 재실행용 리퀴드 글래스 표면과 DIB를 캐시해 입력 시 CPU와 메모리 사용량을 크게 줄였습니다.
+
+### Español
+
+Se redujo drásticamente el uso de CPU y memoria de la interfaz del lanzador al abrir, escribir, pasar el cursor y desplazarse, además de restaurar por completo el arrastrar y soltar de archivos y carpetas desde los resultados.
+
+- Se corrigió el fallo que impedía arrastrar y hacer clic en archivos debido a una llamada redundante a `SetCapture` al pulsar el ratón, la cual disparaba `WM_CAPTURECHANGED` de forma síncrona y cancelaba al instante el arrastre pendiente.
+- Se añadió redibujado parcial por región sucia para el parpadeo del cursor, el botón de ajustes, el resaltado de filas y el desplazamiento, bajando el uso de CPU en reposo abierto a casi 0% y reduciendo en más de un 75% la CPU al mover el cursor o desplazarse a 144 Hz.
+- Se almacenaron en caché geometrías y pinceles de símbolos vectoriales, pinceles Direct2D, diseños de texto DirectWrite estáticos y dinámicos, claves de iconos, posicionamiento IME y superficies de Vidrio líquido entre reaperturas rápidas, reduciendo notablemente la CPU al escribir y el consumo de RAM.
+
+### Français
+
+Réduction importante de l’utilisation CPU et mémoire de l’interface du lanceur à l’ouverture, à la frappe, au survol et au défilement, tout en restaurant entièrement le glisser-déposer de fichiers et dossiers depuis les résultats.
+
+- Correction du blocage du glisser-déposer et du clic sur les fichiers causé par un appel redondant à `SetCapture` au clic, déclenchant `WM_CAPTURECHANGED` de manière synchrone et annulant immédiatement l’état de glisser en attente.
+- Ajout du redessin partiel par zone sale pour le clignotement du curseur, le bouton des paramètres, la surbrillance de sélection et le défilement, ramenant le CPU fenêtre ouverte immobile près de 0% et réduisant de plus de 75% la charge CPU au survol et au défilement à 144 Hz.
+- Mise en cache des géométries et pinceaux de symboles vectoriels, des pinceaux Direct2D, des mises en page DirectWrite statiques et dynamiques, des clés d’icônes, du positionnement IME ainsi que des surfaces et tampons Verre liquide lors des réouvertures rapides, diminuant nettement la charge CPU à la saisie et la RAM consommée.
+
+### Deutsch
+
+CPU- und Speicherverbrauch der Launcher-Oberfläche beim Öffnen, Tippen, Überfahren und Scrollen wurden drastisch gesenkt, und das Ziehen und Ablegen von Dateien und Ordnern aus den Suchergebnissen wurde vollständig wiederhergestellt.
+
+- Fehler beim Drag-and-Drop und Anklicken von Dateien behoben: Ein doppelter `SetCapture`-Aufruf beim Maustastendruck löste synchron `WM_CAPTURECHANGED` aus und brach den anstehenden Ziehvorgang sofort ab.
+- Partielles Neuzeichnen geänderter Bereiche (Dirty-Rects) für Cursor-Blinken, Einstellungsbutton, Auswahlhervorhebung und Scrollen eingeführt, wodurch die CPU-Last im offenen Ruhezustand auf nahezu 0% sinkt und beim Überfahren sowie Scrollen bei 144 Hz um über 75% reduziert wird.
+- Vektorsymbol-Geometrien und Pinsel, Direct2D-Pinsel, statische und dynamische DirectWrite-Textlayouts, Zeilensymbol-Schlüssel, IME-Positionierung sowie Flüssigglas-Oberflächen und DIBs beim schnellen Wiederöffnen zwischengespeichert, was CPU-Last beim Tippen und RAM-Bedarf deutlich senkt.
+
 ## v0.2.42
 
 ### Tiếng Việt

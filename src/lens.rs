@@ -1,3 +1,4 @@
+use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::null_mut;
 
@@ -26,7 +27,8 @@ use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::core::{Interface, Result};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, ReleaseDC, SRCCOPY, SelectObject,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HBITMAP, HDC, HGDIOBJ, ReleaseDC, SRCCOPY,
+    SelectObject,
 };
 
 const VERTEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/lens.vs"));
@@ -213,6 +215,64 @@ struct Live {
     size: (i32, i32),
 }
 
+struct CaptureDib {
+    size: (i32, i32),
+    dc: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+    bits: *mut c_void,
+}
+
+impl CaptureDib {
+    fn new(screen: HDC, width: i32, height: i32) -> Option<Self> {
+        unsafe {
+            let dc = CreateCompatibleDC(screen);
+            if dc.is_null() {
+                return None;
+            }
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = null_mut();
+            let bitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if bitmap.is_null() || bits.is_null() {
+                if !bitmap.is_null() {
+                    DeleteObject(bitmap);
+                }
+                DeleteDC(dc);
+                return None;
+            }
+            let previous = SelectObject(dc, bitmap);
+            Some(Self {
+                size: (width, height),
+                dc,
+                bitmap,
+                previous,
+                bits,
+            })
+        }
+    }
+}
+
+impl Drop for CaptureDib {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.previous);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
+}
+
 pub struct Lens {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
@@ -227,6 +287,7 @@ pub struct Lens {
     sampler: ID3D11SamplerState,
     pictures: Option<Pictures>,
     live: Option<Live>,
+    dib: Option<CaptureDib>,
 }
 
 fn texture_desc(width: i32, height: i32, bind: i32) -> D3D11_TEXTURE2D_DESC {
@@ -310,6 +371,7 @@ impl Lens {
             sampler: sampler.ok_or_else(missing)?,
             pictures: None,
             live: None,
+            dib: None,
         })
     }
 
@@ -336,6 +398,7 @@ impl Lens {
     pub fn release(&mut self) {
         self.live = None;
         self.pictures = None;
+        self.dib = None;
         unsafe { self.context.Flush() };
     }
 
@@ -505,25 +568,13 @@ impl Lens {
             if screen.is_null() {
                 return Ok(None);
             }
-            let memory = CreateCompatibleDC(screen);
-            let info = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: width,
-                    biHeight: -height,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let mut bits = null_mut();
-            let bitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if self.dib.as_ref().map(|dib| dib.size) != Some((width, height)) {
+                self.dib = CaptureDib::new(screen, width, height);
+            }
             let mut result: Result<Option<f32>> = Ok(None);
-            if !memory.is_null() && !bitmap.is_null() && !bits.is_null() {
-                let previous = SelectObject(memory, bitmap);
-                if BitBlt(memory, 0, 0, width, height, screen, left, top, SRCCOPY) != 0 {
+            if let Some(dib) = self.dib.as_ref() {
+                let (dc, bits) = (dib.dc, dib.bits);
+                if BitBlt(dc, 0, 0, width, height, screen, left, top, SRCCOPY) != 0 {
                     let total = width as usize * height as usize;
                     let raw = std::slice::from_raw_parts(bits as *const u8, total * 4);
                     let mut sum = 0.0f32;
@@ -547,13 +598,6 @@ impl Lens {
                         Ok(Some(luminance))
                     })();
                 }
-                SelectObject(memory, previous);
-            }
-            if !bitmap.is_null() {
-                DeleteObject(bitmap);
-            }
-            if !memory.is_null() {
-                DeleteDC(memory);
             }
             ReleaseDC(null_mut(), screen);
             result
