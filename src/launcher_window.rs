@@ -102,6 +102,9 @@ const FRAME_TIMER: usize = 4;
 const CLIPBOARD_TIMER: usize = 5;
 const WEB_DEBOUNCE_TIMER: usize = 6;
 const IDLE_TRIM_TIMER: usize = 7;
+const LIVE_RETRY_TIMER: usize = 8;
+const LIVE_INTERVAL: Duration = Duration::from_micros(16_667);
+const LIVE_RETRIES: u32 = 5;
 const WEB_DEBOUNCE_MS: u32 = 140;
 const IDLE_TRIM_MS: u32 = 15_000;
 const WORK_DONE: u32 = WM_APP + 1;
@@ -466,7 +469,7 @@ struct Ui {
     auto_selected: Cell<bool>,
     field_scroll: Cell<f32>,
     caret_on: Cell<bool>,
-    caret_armed: Cell<bool>,
+    menu_open: Cell<bool>,
     mouse: Cell<(i32, i32)>,
     apps: RefCell<Vec<Candidate>>,
     apps_at: Cell<Option<Instant>>,
@@ -488,6 +491,8 @@ struct Ui {
     live_running: Arc<AtomicBool>,
     live_pending: Arc<AtomicBool>,
     live_wake: Sender<()>,
+    excluded: Cell<bool>,
+    live_failures: Cell<u32>,
     web_query: RefCell<String>,
     web_suggestions: RefCell<Vec<String>>,
     web_cache: RefCell<HashMap<String, Vec<String>>>,
@@ -637,7 +642,7 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         auto_selected: Cell::new(false),
         field_scroll: Cell::new(0.0),
         caret_on: Cell::new(true),
-        caret_armed: Cell::new(false),
+        menu_open: Cell::new(false),
         mouse: Cell::new((i32::MIN, i32::MIN)),
         apps: RefCell::new(Vec::new()),
         apps_at: Cell::new(None),
@@ -659,6 +664,8 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         live_running: live_running.clone(),
         live_pending: live_pending.clone(),
         live_wake,
+        excluded: Cell::new(false),
+        live_failures: Cell::new(0),
         web_query: RefCell::new(String::new()),
         web_suggestions: RefCell::new(Vec::new()),
         web_cache: RefCell::new(HashMap::new()),
@@ -728,9 +735,18 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
     let handle = hwnd as usize;
     thread::spawn(move || {
         while live_woken.recv().is_ok() {
+            let mut last = Instant::now();
             while live_running.load(Ordering::Acquire) {
                 if unsafe { DwmFlush() } < 0 {
-                    thread::sleep(Duration::from_millis(16));
+                    thread::sleep(LIVE_INTERVAL);
+                }
+                let wait = LIVE_INTERVAL.saturating_sub(last.elapsed());
+                if !wait.is_zero() {
+                    thread::sleep(wait);
+                }
+                last = Instant::now();
+                if !live_running.load(Ordering::Acquire) {
+                    break;
                 }
                 if !live_pending.swap(true, Ordering::AcqRel) {
                     unsafe { PostMessageW(handle as HWND, LIVE_TICK, 0, 0) };
@@ -946,14 +962,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
             }
         }
         WM_ACTIVATE => {
-            if matches!(ui.presence.get(), Presence::Open | Presence::Opening(_))
+            if w & 0xffff == WA_INACTIVE as usize
+                && !ui.menu_open.get()
                 && !ui.dragging.get()
+                && ui.trace.borrow().is_none()
             {
-                if w & 0xffff == WA_INACTIVE as usize {
-                    ui.pause();
-                } else {
-                    ui.resume();
-                }
+                ui.hide();
             }
         }
         WM_MOUSEMOVE => ui.hover(point(l)),
@@ -1071,6 +1085,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
                 unsafe { KillTimer(hwnd, IDLE_TRIM_TIMER) };
                 ui.trim_idle_memory();
             }
+            LIVE_RETRY_TIMER => {
+                unsafe { KillTimer(hwnd, LIVE_RETRY_TIMER) };
+                if !ui.start_live() {
+                    ui.retry_live();
+                }
+            }
             _ => {}
         },
         WM_SETTINGCHANGE | WM_THEMECHANGED => {
@@ -1084,6 +1104,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
         }
         WM_DESTROY => unsafe {
             ui.forget_backdrop();
+            crate::glass::release_shared();
             UnregisterHotKey(hwnd, ID_HOTKEY);
             ui.remove_tray();
             PostQuitMessage(0);
@@ -1340,41 +1361,64 @@ impl Ui {
         }
     }
 
-    fn start_live(&self) {
+    fn start_live(&self) -> bool {
         let wanted = self.settings.borrow().live_glass && uses_lens(self.theme.get());
         let open = matches!(self.presence.get(), Presence::Open | Presence::Opening(_));
-        let lens = self.scene.borrow().as_ref().is_some_and(Scene::has_lens);
-        if !wanted || !open || !lens || self.scene.borrow().as_ref().is_some_and(Scene::is_live) {
-            return;
+        if !wanted || !open || self.scene.borrow().as_ref().is_some_and(Scene::is_live) {
+            return true;
+        }
+        if !self.scene.borrow().as_ref().is_some_and(Scene::enable_lens) {
+            return true;
         }
         let hwnd = self.hwnd.get();
-        if unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) } == 0 {
-            return;
+        if !self.exclude(true) {
+            return false;
         }
         let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
         let live = self.scene.borrow().as_ref().is_some_and(|scene| {
             scene.start_live(windows::Win32::Graphics::Gdi::HMONITOR(monitor))
         });
         if !live {
-            unsafe { SetWindowDisplayAffinity(hwnd, WDA_NONE) };
-            return;
+            self.exclude(false);
+            return false;
         }
         self.live_running.store(true, Ordering::Release);
         let _ = self.live_wake.send(());
+        true
+    }
+
+    fn exclude(&self, on: bool) -> bool {
+        if self.excluded.get() == on {
+            return true;
+        }
+        let affinity = if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+        let done = unsafe { SetWindowDisplayAffinity(self.hwnd.get(), affinity) } != 0;
+        if done {
+            self.excluded.set(on);
+        }
+        done
     }
 
     fn stop_live(&self) {
         self.live_running.store(false, Ordering::Release);
-        if let Some(scene) = self.scene.borrow().as_ref()
-            && scene.is_live()
-        {
+        unsafe { KillTimer(self.hwnd.get(), LIVE_RETRY_TIMER) };
+        if let Some(scene) = self.scene.borrow().as_ref() {
             scene.stop_live();
-            unsafe { SetWindowDisplayAffinity(self.hwnd.get(), WDA_NONE) };
         }
+        self.exclude(false);
+    }
+
+    fn retry_live(&self) {
+        let failures = self.live_failures.get() + 1;
+        self.live_failures.set(failures);
+        if failures > LIVE_RETRIES {
+            return;
+        }
+        let delay = 500u32 << (failures - 1);
+        unsafe { SetTimer(self.hwnd.get(), LIVE_RETRY_TIMER, delay, None) };
     }
 
     fn poll_live(&self) {
-        let started = Instant::now();
         let mut window = RECT::default();
         unsafe { GetWindowRect(self.hwnd.get(), &mut window) };
         let area = (
@@ -1389,20 +1433,15 @@ impl Ui {
             Some(scene) => scene.poll_live(area, LIGHT_FROST * scale, heavy),
             None => return,
         };
-        if let (Some(trace), Ok(changed)) = (self.trace.borrow_mut().as_mut(), &polled) {
-            let _ = writeln!(
-                trace,
-                "live,{},{}",
-                *changed as u8,
-                started.elapsed().as_micros()
-            );
-        }
         match polled {
             Ok(false) => {}
-            Ok(true) => self.render(),
+            Ok(true) => {
+                self.live_failures.set(0);
+                self.render();
+            }
             Err(_) => {
                 self.stop_live();
-                self.start_live();
+                self.retry_live();
             }
         }
     }
@@ -1764,10 +1803,11 @@ impl Ui {
         if !uses_lens(next_theme) {
             self.forget_backdrop();
         }
-        if self.settings.borrow().live_glass {
-            self.start_live();
-        } else {
+        let live = self.settings.borrow().live_glass;
+        if !live || !uses_lens(next_theme) {
             self.stop_live();
+        } else if !self.start_live() {
+            self.retry_live();
         }
         if lang_changed {
             self.lang.set(next_lang);
@@ -1872,7 +1912,6 @@ impl Ui {
             self.forget_backdrop();
         }
         self.presence.set(Presence::Opening(Instant::now()));
-        self.caret_armed.set(false);
         unsafe {
             ShowWindow(hwnd, SW_SHOW);
             SetForegroundWindow(hwnd);
@@ -1888,23 +1927,11 @@ impl Ui {
             self.enter(Mode::Search);
         }
         self.auto_selected.set(select && self.field_has_selection());
-        self.start_live();
-        self.animate();
-        self.render();
-    }
-
-    fn pause(&self) {
-        unsafe { KillTimer(self.hwnd.get(), CARET_TIMER) };
-        self.caret_on.set(false);
-        self.render();
-    }
-
-    fn resume(&self) {
-        unsafe {
-            SetFocus(self.edit.get());
-            SetTimer(self.hwnd.get(), CARET_TIMER, 530, None);
+        self.live_failures.set(0);
+        if !self.start_live() {
+            self.retry_live();
         }
-        self.caret_on.set(true);
+        self.animate();
         self.render();
     }
 
@@ -3377,6 +3404,7 @@ impl Ui {
             ));
         }
         let (x, y) = at.unwrap_or_else(|| self.menu_anchor(index));
+        self.menu_open.set(true);
         let chosen = crate::menu::show(
             hwnd,
             entries,
@@ -3389,6 +3417,7 @@ impl Ui {
                 anchor: None,
             },
         );
+        self.menu_open.set(false);
         match chosen {
             ITEM_OPEN => self.open(index),
             ITEM_REVEAL => self.reveal_in_explorer(index),
@@ -3398,7 +3427,9 @@ impl Ui {
             ITEM_PIN_QUICK_ACCESS => self.pin_to_quick_access(index),
             ITEM_PROPERTIES => self.open_properties(index),
             _ => {
-                if unsafe { GetForegroundWindow() } == hwnd {
+                if unsafe { GetForegroundWindow() } != hwnd && self.trace.borrow().is_none() {
+                    self.hide();
+                } else {
                     unsafe { SetFocus(self.edit.get()) };
                 }
             }
@@ -3550,7 +3581,6 @@ impl Ui {
                 SetTimer(self.hwnd.get(), CARET_TIMER, 530, None);
             }
             self.caret_on.set(true);
-            self.caret_armed.set(true);
             self.sync_field();
             self.render();
         } else if !self.panel_visible() || y > self.panel_bottom() || y < PANEL_TOP {
@@ -3791,7 +3821,9 @@ impl Ui {
             Ok(())
         });
         if result.is_err() {
+            self.stop_live();
             let _ = scene.recover();
+            self.retry_live();
             self.icons.borrow_mut().clear();
             self.invalidate();
         }
@@ -3813,7 +3845,7 @@ impl Ui {
                 ..theme.muted
             }
         };
-        let blinking = focused && self.caret_armed.get() && self.caret_on.get();
+        let blinking = focused && self.caret_on.get();
         if field.text.is_empty() && field.composition.is_empty() {
             if blinking {
                 painter.fill(
@@ -3895,7 +3927,7 @@ impl Ui {
             painter.text(&rest, x + text_width, 0.0, theme.placeholder)?;
         }
         self.place_ime(x + caret_x);
-        if blinking && field.start == field.end {
+        if blinking && field.start == field.end && completion.is_none() {
             painter.fill(
                 rect(x + caret_x + 1.0, caret_top, 2.0, CARET_HALF * 2.0),
                 caret_color,

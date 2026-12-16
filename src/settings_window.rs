@@ -288,7 +288,7 @@ impl Flip {
     }
 
     fn present(&self) -> bool {
-        let result = unsafe { self.swap.Present(1, DXGI_PRESENT(0)) };
+        let result = unsafe { self.swap.Present(0, DXGI_PRESENT(0)) };
         result != DXGI_ERROR_DEVICE_REMOVED && result != DXGI_ERROR_DEVICE_RESET
     }
 }
@@ -1255,13 +1255,23 @@ impl Window {
         let lang = self.lang();
         let text = strings(lang);
         let mut y = CONTENT_TOP;
+        let live_note_h = self
+            .fonts
+            .height(
+                text.general_live_glass_note,
+                &self.fonts.small,
+                x1 - x0 - 20.0,
+            )
+            .ceil()
+            .max(16.0);
+        let live_h = ROW_H + live_note_h;
         let bottom = self.group(
             painter,
             pal,
             x0,
             x1,
             y,
-            &[ROW_H, ROW_H, ROW_H, ROW_H, ROW_H],
+            &[ROW_H, ROW_H, ROW_H, live_h, ROW_H],
         );
         let row = rect(x0, y, x1, y + ROW_H);
         let area = self.popup(painter, pal, row, &self.settings.hotkey, Hit::Hotkey);
@@ -1296,21 +1306,30 @@ impl Window {
         hits.push((Hit::Appearance, area));
         y += ROW_H;
         let row = rect(x0, y, x1, y + ROW_H);
+        let liquid = self.settings.glass_style == settings::GlassStyle::Liquid;
         painter.text(
             text.general_live_glass,
             &self.fonts.body,
             rect(x0 + 10.0, row.top, x1 - 60.0, row.bottom),
-            pal.text,
+            if liquid { pal.text } else { pal.text2 },
         );
-        let area = self.toggle(
-            painter,
-            pal,
-            row,
-            Switch::LiveGlass,
-            self.settings.live_glass,
+        painter.text(
+            text.general_live_glass_note,
+            &self.fonts.small,
+            rect(x0 + 10.0, row.bottom - 10.0, x1 - 10.0, y + live_h),
+            pal.text2,
         );
-        hits.push((Hit::Toggle(Switch::LiveGlass), area));
-        y += ROW_H;
+        if liquid {
+            let area = self.toggle(
+                painter,
+                pal,
+                row,
+                Switch::LiveGlass,
+                self.settings.live_glass,
+            );
+            hits.push((Hit::Toggle(Switch::LiveGlass), area));
+        }
+        y += live_h;
         let row = rect(x0, y, x1, y + ROW_H);
         painter.text(
             text.general_startup,
@@ -3506,6 +3525,10 @@ mod tests {
                             .width(text.general_confirm_actions, &window.fonts.body)
                             <= confirm_hit.left - (x0 + 10.0) - 8.0,
                         "general_confirm_actions overflows in {lang:?}"
+                    );
+                    assert!(
+                        confirm_hit.bottom + (ROW_H - 16.0) / 2.0 <= HEIGHT - 8.0,
+                        "general page overflows in {lang:?}"
                     );
                     if dpi == 144.0 && !hc {
                         if language == crate::i18n::LanguageSetting::Fixed(Language::Vi) {

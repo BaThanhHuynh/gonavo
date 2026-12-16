@@ -1,6 +1,7 @@
 use std::mem::size_of;
 use std::ptr::null_mut;
 
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct3D::{
     D3D_FEATURE_LEVEL_10_0, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
@@ -8,17 +9,18 @@ use windows::Win32::Graphics::Direct3D::{
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX,
     D3D11_BUFFER_DESC, D3D11_COMPARISON_NEVER, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_SAMPLER_DESC,
-    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT,
-    ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView,
-    ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
+    D3D11_SDK_VERSION, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+    D3D11_VIEWPORT, ID3D11Buffer, ID3D11Device, ID3D11Device1, ID3D11DeviceContext,
+    ID3D11DeviceContext1, ID3D11PixelShader, ID3D11RenderTargetView, ID3D11SamplerState,
+    ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader, ID3DDeviceContextState,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED,
 };
 use windows::Win32::Graphics::Dxgi::{
-    DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, IDXGIDevice, IDXGIOutput1, IDXGIOutput5,
-    IDXGIOutputDuplication,
+    DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT, IDXGIDevice,
+    IDXGIOutput1, IDXGIOutput5, IDXGIOutputDuplication,
 };
 use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::core::{Interface, Result};
@@ -214,6 +216,8 @@ struct Live {
 pub struct Lens {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
+    context1: ID3D11DeviceContext1,
+    state: ID3DDeviceContextState,
     vertex: ID3D11VertexShader,
     pixel: ID3D11PixelShader,
     down: ID3D11PixelShader,
@@ -222,7 +226,6 @@ pub struct Lens {
     pass: ID3D11Buffer,
     sampler: ID3D11SamplerState,
     pictures: Option<Pictures>,
-    target: Option<(ID3D11Texture2D, ID3D11RenderTargetView)>,
     live: Option<Live>,
 }
 
@@ -256,6 +259,7 @@ impl Lens {
         let mut constants = None;
         let mut pass = None;
         let mut sampler = None;
+        let mut state = None;
         let buffer = |bytes: usize| D3D11_BUFFER_DESC {
             ByteWidth: bytes as u32,
             Usage: D3D11_USAGE_DEFAULT,
@@ -281,11 +285,22 @@ impl Lens {
                 },
                 Some(&mut sampler),
             )?;
+            device.cast::<ID3D11Device1>()?.CreateDeviceContextState(
+                0,
+                &[device.GetFeatureLevel()],
+                D3D11_SDK_VERSION,
+                &ID3D11Device::IID,
+                None,
+                Some(&mut state),
+            )?;
         }
         let missing = windows::core::Error::empty;
+        let context = unsafe { device.GetImmediateContext() }?;
         Ok(Self {
             device: device.clone(),
-            context: unsafe { device.GetImmediateContext() }?,
+            context1: context.cast()?,
+            context,
+            state: state.ok_or_else(missing)?,
             vertex: vertex.ok_or_else(missing)?,
             pixel: pixel.ok_or_else(missing)?,
             down: down.ok_or_else(missing)?,
@@ -294,9 +309,24 @@ impl Lens {
             pass: pass.ok_or_else(missing)?,
             sampler: sampler.ok_or_else(missing)?,
             pictures: None,
-            target: None,
             live: None,
         })
+    }
+
+    fn isolated<T>(&self, work: impl FnOnce(&ID3D11DeviceContext) -> T) -> T {
+        let mut previous = None;
+        unsafe {
+            self.context1
+                .SwapDeviceContextState(&self.state, Some(&mut previous))
+        };
+        let result = work(&self.context);
+        unsafe {
+            self.context.ClearState();
+            if let Some(previous) = previous {
+                self.context1.SwapDeviceContextState(&previous, None);
+            }
+        }
+        result
     }
 
     pub fn backdrop_size(&self) -> Option<(i32, i32)> {
@@ -306,7 +336,6 @@ impl Lens {
     pub fn release(&mut self) {
         self.live = None;
         self.pictures = None;
-        self.target = None;
         unsafe { self.context.Flush() };
     }
 
@@ -373,79 +402,79 @@ impl Lens {
             .pictures
             .as_ref()
             .ok_or_else(windows::core::Error::empty)?;
-        let context = &self.context;
-        let (width, height) = pictures.size;
-        let run = |shader: &ID3D11PixelShader,
-                   pass: Pass,
-                   source: &Option<ID3D11ShaderResourceView>,
-                   target: &ID3D11RenderTargetView,
-                   (w, h): (i32, i32)| unsafe {
-            context.UpdateSubresource(&self.pass, 0, None, (&raw const pass).cast(), 0, 0);
-            context.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
-            context.RSSetViewports(Some(&[D3D11_VIEWPORT {
-                TopLeftX: 0.0,
-                TopLeftY: 0.0,
-                Width: w as f32,
-                Height: h as f32,
-                MinDepth: 0.0,
-                MaxDepth: 1.0,
-            }]));
-            context.PSSetShader(shader, None);
-            context.PSSetShaderResources(0, Some(std::slice::from_ref(source)));
-            context.Draw(3, 0);
-            context.PSSetShaderResources(0, Some(&[None]));
-            context.OMSetRenderTargets(None, None);
-        };
-        unsafe {
-            context.IASetInputLayout(None);
-            context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            context.VSSetShader(&self.vertex, None);
-            context.PSSetConstantBuffers(0, Some(&[Some(self.pass.clone())]));
-            context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
-        }
-        for (index, (deviation, divisor)) in
-            [light, heavy].into_iter().zip(FROST_DIVISORS).enumerate()
-        {
-            let small = frost_size(pictures.size, divisor);
-            let area = [small.0 as f32, small.1 as f32, 0.0, 0.0];
-            let target = &pictures.targets[index];
-            run(
-                &self.down,
-                Pass {
-                    area: [width as f32, height as f32, divisor as f32, 0.0],
-                    taps: [0.0; 4],
-                },
-                &pictures.views[0],
-                target,
-                small,
-            );
-            let sigma = (deviation / divisor as f32).max(0.0);
-            if sigma < 0.2 {
-                continue;
+        self.isolated(|context| {
+            let (width, height) = pictures.size;
+            let run = |shader: &ID3D11PixelShader,
+                       pass: Pass,
+                       source: &Option<ID3D11ShaderResourceView>,
+                       target: &ID3D11RenderTargetView,
+                       (w, h): (i32, i32)| unsafe {
+                context.UpdateSubresource(&self.pass, 0, None, (&raw const pass).cast(), 0, 0);
+                context.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
+                context.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                    TopLeftX: 0.0,
+                    TopLeftY: 0.0,
+                    Width: w as f32,
+                    Height: h as f32,
+                    MinDepth: 0.0,
+                    MaxDepth: 1.0,
+                }]));
+                context.PSSetShader(shader, None);
+                context.PSSetShaderResources(0, Some(std::slice::from_ref(source)));
+                context.Draw(3, 0);
+                context.PSSetShaderResources(0, Some(&[None]));
+                context.OMSetRenderTargets(None, None);
+            };
+            unsafe {
+                context.IASetInputLayout(None);
+                context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                context.VSSetShader(&self.vertex, None);
+                context.PSSetConstantBuffers(0, Some(&[Some(self.pass.clone())]));
+                context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
             }
-            let radius = (sigma * 3.0).ceil().min(MAX_RADIUS);
-            run(
-                &self.blur,
-                Pass {
-                    area,
-                    taps: [1.0, 0.0, sigma, radius],
-                },
-                &pictures.views[index + 1],
-                &pictures.scratch_target,
-                small,
-            );
-            run(
-                &self.blur,
-                Pass {
-                    area,
-                    taps: [0.0, 1.0, sigma, radius],
-                },
-                &pictures.scratch_view,
-                target,
-                small,
-            );
-        }
-        unsafe { context.PSSetConstantBuffers(0, Some(&[None])) };
+            for (index, (deviation, divisor)) in
+                [light, heavy].into_iter().zip(FROST_DIVISORS).enumerate()
+            {
+                let small = frost_size(pictures.size, divisor);
+                let area = [small.0 as f32, small.1 as f32, 0.0, 0.0];
+                let target = &pictures.targets[index];
+                run(
+                    &self.down,
+                    Pass {
+                        area: [width as f32, height as f32, divisor as f32, 0.0],
+                        taps: [0.0; 4],
+                    },
+                    &pictures.views[0],
+                    target,
+                    small,
+                );
+                let sigma = (deviation / divisor as f32).max(0.0);
+                if sigma < 0.2 {
+                    continue;
+                }
+                let radius = (sigma * 3.0).ceil().min(MAX_RADIUS);
+                run(
+                    &self.blur,
+                    Pass {
+                        area,
+                        taps: [1.0, 0.0, sigma, radius],
+                    },
+                    &pictures.views[index + 1],
+                    &pictures.scratch_target,
+                    small,
+                );
+                run(
+                    &self.blur,
+                    Pass {
+                        area,
+                        taps: [0.0, 1.0, sigma, radius],
+                    },
+                    &pictures.scratch_view,
+                    target,
+                    small,
+                );
+            }
+        });
         Ok(())
     }
 
@@ -537,11 +566,20 @@ impl Lens {
             if info.LastPresentTime == 0 && !fresh {
                 return Ok(false);
             }
+            let (x, y) = (left - origin.0, top - origin.1);
+            let bounds = RECT {
+                left: x,
+                top: y,
+                right: x + width,
+                bottom: y + height,
+            };
+            if !fresh && !touched(&duplication, &info, &bounds) {
+                return Ok(false);
+            }
             let desktop: ID3D11Texture2D = resource
                 .as_ref()
                 .ok_or_else(windows::core::Error::empty)?
                 .cast()?;
-            let (x, y) = (left - origin.0, top - origin.1);
             let area = D3D11_BOX {
                 left: x.clamp(0, output.0) as u32,
                 top: y.clamp(0, output.1) as u32,
@@ -554,6 +592,15 @@ impl Lens {
                 return Ok(false);
             }
             let sharp = self.pictures(size)?.sharp.clone();
+            let inner = (
+                area.left as i32 - x,
+                area.top as i32 - y,
+                area.right as i32 - x,
+                area.bottom as i32 - y,
+            );
+            if fresh && inner != (0, 0, width, height) {
+                self.clear_outside(&sharp, size, inner);
+            }
             unsafe {
                 self.context.CopySubresourceRegion(
                     &sharp,
@@ -579,6 +626,43 @@ impl Lens {
         }
     }
 
+    fn clear_outside(
+        &self,
+        texture: &ID3D11Texture2D,
+        (width, height): (i32, i32),
+        (left, top, right, bottom): (i32, i32, i32, i32),
+    ) {
+        let strips = [
+            (0, 0, width, top),
+            (0, bottom, width, height),
+            (0, top, left, bottom),
+            (right, top, width, bottom),
+        ];
+        for (l, t, r, b) in strips {
+            if r <= l || b <= t {
+                continue;
+            }
+            let zeros = vec![0u8; (r - l) as usize * (b - t) as usize * 4];
+            unsafe {
+                self.context.UpdateSubresource(
+                    texture,
+                    0,
+                    Some(&D3D11_BOX {
+                        left: l as u32,
+                        top: t as u32,
+                        front: 0,
+                        right: r as u32,
+                        bottom: b as u32,
+                        back: 1,
+                    }),
+                    zeros.as_ptr().cast(),
+                    (r - l) as u32 * 4,
+                    0,
+                )
+            };
+        }
+    }
+
     pub fn render(
         &mut self,
         frame: &Frame,
@@ -592,23 +676,15 @@ impl Lens {
         if pictures.size != size || frame.panes.is_empty() {
             return Ok(false);
         }
-        if self.target.as_ref().map(|target| &target.0) != Some(surface) {
-            self.target = None;
-            let mut view = None;
-            unsafe {
-                self.device
-                    .CreateRenderTargetView(surface, None, Some(&mut view))
-            }?;
-            let view = view.ok_or_else(windows::core::Error::empty)?;
-            self.target = Some((surface.clone(), view));
-        }
-        let Some((_, view)) = &self.target else {
-            return Ok(false);
-        };
+        let mut view: Option<ID3D11RenderTargetView> = None;
+        unsafe {
+            self.device
+                .CreateRenderTargetView(surface, None, Some(&mut view))
+        }?;
+        let view = view.ok_or_else(windows::core::Error::empty)?;
         let mut constants = Constants::new(frame, size.0, size.1);
         constants.origin = [offset.0 as f32, offset.1 as f32, 0.0, 0.0];
-        unsafe {
-            let context = &self.context;
+        self.isolated(|context| unsafe {
             context.UpdateSubresource(
                 &self.constants,
                 0,
@@ -634,11 +710,59 @@ impl Lens {
             context.PSSetShaderResources(0, Some(&pictures.views));
             context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
             context.Draw(3, 0);
-            context.PSSetShaderResources(0, Some(&[None, None, None]));
-            context.OMSetRenderTargets(None, None);
-        }
+        });
         Ok(true)
     }
+}
+
+fn touched(
+    duplication: &IDXGIOutputDuplication,
+    info: &DXGI_OUTDUPL_FRAME_INFO,
+    bounds: &RECT,
+) -> bool {
+    if info.TotalMetadataBufferSize == 0 {
+        return true;
+    }
+    let meets = |rect: &RECT| {
+        rect.left < bounds.right
+            && bounds.left < rect.right
+            && rect.top < bounds.bottom
+            && bounds.top < rect.bottom
+    };
+    let capacity = info.TotalMetadataBufferSize as usize;
+    let mut moves =
+        vec![DXGI_OUTDUPL_MOVE_RECT::default(); capacity / size_of::<DXGI_OUTDUPL_MOVE_RECT>() + 1];
+    let mut used = 0u32;
+    let fetched = unsafe {
+        duplication.GetFrameMoveRects(
+            (moves.len() * size_of::<DXGI_OUTDUPL_MOVE_RECT>()) as u32,
+            moves.as_mut_ptr(),
+            &mut used,
+        )
+    };
+    if fetched.is_err() {
+        return true;
+    }
+    let count = used as usize / size_of::<DXGI_OUTDUPL_MOVE_RECT>();
+    if moves[..count]
+        .iter()
+        .any(|step| meets(&step.DestinationRect))
+    {
+        return true;
+    }
+    let mut dirty = vec![RECT::default(); capacity / size_of::<RECT>() + 1];
+    let fetched = unsafe {
+        duplication.GetFrameDirtyRects(
+            (dirty.len() * size_of::<RECT>()) as u32,
+            dirty.as_mut_ptr(),
+            &mut used,
+        )
+    };
+    if fetched.is_err() {
+        return true;
+    }
+    let count = used as usize / size_of::<RECT>();
+    dirty[..count].iter().any(meets)
 }
 
 #[cfg(test)]

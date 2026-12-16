@@ -384,7 +384,8 @@ impl Scene {
         let context: ID2D1DeviceContext = unsafe { self.interop.BeginDraw(None, &mut offset) }?;
         let shift = Matrix3x2::translation(offset.x as f32, offset.y as f32);
         let refracted = match (glass, self.lens.borrow_mut().as_mut()) {
-            (Some(frame), Some(lens)) => target_texture(&context)
+            (Some(frame), Some(lens)) => unsafe { context.Flush(None, None) }
+                .and_then(|()| target_texture(&context))
                 .and_then(|surface| lens.render(frame, self.size, &surface, (offset.x, offset.y))),
             _ => Ok(false),
         };
@@ -577,6 +578,10 @@ fn renew_direct2d() -> Result<Devices> {
     let devices = create_direct2d()?;
     SHARED.with(|slot| slot.replace(Some(devices.clone())));
     Ok(devices)
+}
+
+pub fn release_shared() {
+    SHARED.with(|slot| slot.replace(None));
 }
 
 pub fn shared_device() -> Result<(ID2D1Device, ID3D11Device)> {
