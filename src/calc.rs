@@ -174,18 +174,18 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_term(&mut self) -> Option<f64> {
-        let mut value = self.parse_power()?;
+        let mut value = self.parse_unary()?;
         while let Some(token) = self.peek() {
             match token {
                 Token::Star => {
                     self.position += 1;
                     self.has_op = true;
-                    value *= self.parse_power()?;
+                    value *= self.parse_unary()?;
                 }
                 Token::Slash => {
                     self.position += 1;
                     self.has_op = true;
-                    let rhs = self.parse_power()?;
+                    let rhs = self.parse_unary()?;
                     if rhs == 0.0 {
                         return None;
                     }
@@ -194,7 +194,7 @@ impl<'a> Parser<'a> {
                 Token::Percent => {
                     self.position += 1;
                     self.has_op = true;
-                    let rhs = self.parse_power()?;
+                    let rhs = self.parse_unary()?;
                     if rhs == 0.0 {
                         return None;
                     }
@@ -207,11 +207,12 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_power(&mut self) -> Option<f64> {
-        let base = self.parse_unary()?;
+        let base = self.parse_postfix()?;
         if matches!(self.peek(), Some(Token::Caret)) {
             self.position += 1;
             self.has_op = true;
-            let exponent = self.parse_power()?;
+            // Parse a signed exponent without making chained powers left-associative.
+            let exponent = self.parse_unary()?;
             Some(base.powf(exponent))
         } else {
             Some(base)
@@ -228,7 +229,7 @@ impl<'a> Parser<'a> {
                 self.position += 1;
                 Some(-self.parse_unary()?)
             }
-            _ => self.parse_postfix(),
+            _ => self.parse_power(),
         }
     }
 
@@ -539,6 +540,15 @@ mod tests {
         assert_eq!(evaluate("sqrt(144)").as_deref(), Some("12"));
         assert_eq!(evaluate("abs(-42.5)").as_deref(), Some("42.5"));
         assert_eq!(evaluate("2026 - 12 - 5").as_deref(), Some("2009"));
+    }
+
+    #[test]
+    fn exponentiation_binds_tighter_than_unary_signs() {
+        assert_eq!(evaluate("-2^2").as_deref(), Some("-4"));
+        assert_eq!(evaluate("(-2)^2").as_deref(), Some("4"));
+        assert_eq!(evaluate("2^-2").as_deref(), Some("0.25"));
+        assert_eq!(evaluate("2^-2^2").as_deref(), Some("0.0625"));
+        assert_eq!(evaluate("2 * -3 ** 2").as_deref(), Some("-18"));
     }
 
     #[test]
