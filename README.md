@@ -226,7 +226,7 @@ Source layout, all under `src/`:
 | Service and command line | `service.rs`, `broker.rs`, `pipe.rs`, `visibility.rs` (permission check), `cli.rs` (`gonavo query`) |
 | Search window | `launcher_window.rs`, `launcher.rs`, `drag.rs`, `usage.rs`, `menu.rs`, `shell.rs`, `icons.rs` |
 | Built-in tools | `calc.rs`, `content.rs`, `web.rs`, `bookmarks.rs`, `actions.rs` |
-| Look | `glass.rs`, `lens.rs`, `lens.hlsl`, `symbols.rs`, `icon_art.rs`, `logo.rs` |
+| Look | `glass.rs`, `lens.rs`, `lens.hlsl`, `frost.hlsl`, `motion.rs`, `symbols.rs`, `icon_art.rs`, `logo.rs` |
 | Settings, updates and languages | `settings.rs`, `settings_window.rs`, `update.rs`, `notes.rs`, `json.rs`, `i18n.rs` |
 | Entry points | `lib.rs`, `main.rs` (command line and service), `bin/gonavo-launcher.rs` (search window without a console) |
 
