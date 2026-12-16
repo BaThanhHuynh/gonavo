@@ -1,5 +1,3 @@
-// Based on https://github.com/bilalgursen/liquid-glass (MIT, Copyright (c) 2026 Bilal Abdullah Gürşen).
-
 cbuffer Frame : register(b0)
 {
     float4 view;

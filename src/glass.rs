@@ -45,7 +45,6 @@ use windows::Win32::System::WinRT::{
 use windows::core::{GUID, HSTRING, IInspectable, Interface, PCWSTR, Result, implement};
 
 use crate::lens::{Backdrop, Frame, Lens};
-use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows_numerics::{Matrix3x2, Vector2, Vector3};
 
 const FROST: f32 = 18.0;
@@ -207,6 +206,7 @@ impl Scene {
             Y: height as f32,
         })?;
         self.size = (width, height);
+        self.release_backdrop();
         Ok(())
     }
 
@@ -316,30 +316,6 @@ impl Scene {
             return false;
         }
         true
-    }
-
-    pub fn start_live(&self, monitor: HMONITOR) -> bool {
-        self.lens
-            .borrow_mut()
-            .as_mut()
-            .is_some_and(|lens| lens.start_live(monitor).is_ok())
-    }
-
-    pub fn stop_live(&self) {
-        if let Some(lens) = self.lens.borrow_mut().as_mut() {
-            lens.stop_live();
-        }
-    }
-
-    pub fn is_live(&self) -> bool {
-        self.lens.borrow().as_ref().is_some_and(Lens::is_live)
-    }
-
-    pub fn poll_live(&self, window: (i32, i32, i32, i32), light: f32, heavy: f32) -> Result<bool> {
-        match self.lens.borrow_mut().as_mut() {
-            Some(lens) => lens.poll_live(window, light, heavy),
-            None => Ok(false),
-        }
     }
 
     pub fn refracts(&self) -> bool {
