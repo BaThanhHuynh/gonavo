@@ -6605,7 +6605,7 @@ mod tests {
             let pixels = read_surface(&target);
             let mut sum = 0.0f32;
             let mut count = 0u32;
-            for chunk in pixels.chunks_exact(4).step_by(29) {
+            for chunk in pixels.as_chunks::<4>().0.iter().step_by(29) {
                 sum += (0.0722 * chunk[0] as f32
                     + 0.7152 * chunk[1] as f32
                     + 0.2126 * chunk[2] as f32)
@@ -6621,7 +6621,12 @@ mod tests {
         };
 
         let over = |dst: &mut [u8], src: &[u8]| {
-            for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+            for (d, s) in dst
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(src.as_chunks::<4>().0.iter())
+            {
                 let sa = s[3] as f32 / 255.0;
                 let inv = 1.0 - sa;
                 for c in 0..3 {
