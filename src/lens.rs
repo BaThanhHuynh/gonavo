@@ -970,16 +970,16 @@ mod tests {
             radius: radius * scale,
             melt: 0.0,
             opacity: 1.0,
-            band: 20.0 * scale,
-            refract: 12.0 * scale,
-            frost: 1.0,
+            band: 22.0 * scale,
+            refract: 13.0 * scale,
+            frost: 0.72,
             magnify: 0.06,
-            rim: 1.15,
+            rim: 1.18,
             tint: D2D1_COLOR_F {
-                r: 0.07,
-                g: 0.08,
-                b: 0.12,
-                a: 0.30,
+                r: 0.04,
+                g: 0.05,
+                b: 0.08,
+                a: 0.26,
             },
         }
     }
@@ -998,13 +998,13 @@ mod tests {
                 .ClearRenderTargetView(&view.unwrap(), &[0.0, 0.0, 1.0, 1.0])
         };
         let picture = backdrop(width, height);
-        lens.set_backdrop(&picture, 4.0 * scale, 18.0 * scale)
+        lens.set_backdrop(&picture, 4.0 * scale, 14.0 * scale)
             .unwrap();
         assert_eq!(lens.backdrop_size(), Some((width, height)));
         let bar = pane(0.0, 0.0, 520.0, 85.0, 42.5, scale);
         let sheet = Pane {
             melt: 12.0 * scale,
-            frost: 1.45,
+            frost: 1.12,
             magnify: 0.03,
             ..pane(0.0, 96.0, 520.0, 380.0, 30.0, scale)
         };
@@ -1013,8 +1013,8 @@ mod tests {
             pointer: Some((420.0 * scale, 30.0 * scale)),
             dark: true,
             scale,
-            split: 0.06,
-            vibrance: 1.9,
+            split: 0.08,
+            vibrance: 1.45,
             sheen: 1.0,
             rim_width: 1.4,
         };
@@ -1053,10 +1053,10 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(format!("lens-{width}x{height}.bgra")), &glass).unwrap();
             let white = D2D1_COLOR_F {
-                r: 0.96,
-                g: 0.97,
-                b: 0.99,
-                a: 0.62,
+                r: 0.97,
+                g: 0.98,
+                b: 1.0,
+                a: 0.30,
             };
             let light = Frame {
                 dark: false,

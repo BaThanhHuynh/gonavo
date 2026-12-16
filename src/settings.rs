@@ -31,12 +31,53 @@ pub enum GlassStyle {
     Lite,
 }
 
-pub const ALL_GLASS_STYLES: [GlassStyle; 4] = [
-    GlassStyle::Liquid,
-    GlassStyle::Standard,
-    GlassStyle::Light,
-    GlassStyle::Lite,
-];
+pub const ALL_GLASS_STYLES: [GlassStyle; 3] =
+    [GlassStyle::Liquid, GlassStyle::Standard, GlassStyle::Lite];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ThemeMode {
+    #[default]
+    Auto,
+    Dark,
+    Light,
+}
+
+pub const ALL_THEME_MODES: [ThemeMode; 3] = [ThemeMode::Auto, ThemeMode::Dark, ThemeMode::Light];
+
+impl ThemeMode {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "dark" => Self::Dark,
+            "light" => Self::Light,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+
+    pub fn label(self, lang: Language) -> &'static str {
+        let text = crate::i18n::strings(lang);
+        match self {
+            Self::Auto => text.lang_auto,
+            Self::Dark => text.theme_dark,
+            Self::Light => text.theme_light,
+        }
+    }
+
+    pub fn is_dark(self, system_dark: bool) -> bool {
+        match self {
+            Self::Auto => system_dark,
+            Self::Dark => true,
+            Self::Light => false,
+        }
+    }
+}
 
 impl GlassStyle {
     pub fn parse(raw: &str) -> Self {
@@ -76,6 +117,7 @@ pub struct Settings {
     pub update_check: bool,
     pub confirm_actions: bool,
     pub language: LanguageSetting,
+    pub theme_mode: ThemeMode,
     pub glass_style: GlassStyle,
     pub live_glass: bool,
 }
@@ -89,6 +131,7 @@ impl Default for Settings {
             update_check: true,
             confirm_actions: true,
             language: LanguageSetting::Auto,
+            theme_mode: ThemeMode::Auto,
             glass_style: GlassStyle::Liquid,
             live_glass: false,
         }
@@ -105,6 +148,7 @@ impl Settings {
 
     pub fn parse(text: &str) -> Self {
         let mut settings = Self::default();
+        let mut has_theme = false;
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
@@ -133,6 +177,10 @@ impl Settings {
                 "language" => {
                     settings.language = LanguageSetting::parse(value);
                 }
+                "theme" => {
+                    settings.theme_mode = ThemeMode::parse(value);
+                    has_theme = true;
+                }
                 "glass_style" => {
                     settings.glass_style = GlassStyle::parse(value);
                 }
@@ -142,6 +190,12 @@ impl Settings {
                 _ => {}
             }
         }
+        if settings.glass_style == GlassStyle::Light {
+            if !has_theme {
+                settings.theme_mode = ThemeMode::Light;
+            }
+            settings.glass_style = GlassStyle::Liquid;
+        }
         settings
     }
 
@@ -149,15 +203,23 @@ impl Settings {
         self.language.resolve()
     }
 
+    pub fn resolved_dark(&self, system_dark: bool) -> bool {
+        if self.glass_style == GlassStyle::Light && self.theme_mode == ThemeMode::Auto {
+            return false;
+        }
+        self.theme_mode.is_dark(system_dark)
+    }
+
     pub fn render(&self) -> String {
         format!(
-            "hotkey={}\nexcluded={}\nweb_suggestions={}\nupdate_check={}\nconfirm_actions={}\nlanguage={}\nglass_style={}\nlive_glass={}\n",
+            "hotkey={}\nexcluded={}\nweb_suggestions={}\nupdate_check={}\nconfirm_actions={}\nlanguage={}\ntheme={}\nglass_style={}\nlive_glass={}\n",
             self.hotkey,
             self.excluded,
             if self.web_suggestions { 1 } else { 0 },
             if self.update_check { 1 } else { 0 },
             if self.confirm_actions { 1 } else { 0 },
             self.language.code(),
+            self.theme_mode.code(),
             self.glass_style.code(),
             if self.live_glass { 1 } else { 0 }
         )
@@ -297,6 +359,7 @@ mod tests {
         assert!(settings.web_suggestions);
         assert!(settings.update_check);
         assert!(settings.confirm_actions);
+        assert_eq!(settings.theme_mode, ThemeMode::Auto);
         assert_eq!(settings.glass_style, GlassStyle::Liquid);
         assert!(!settings.live_glass);
     }
@@ -310,6 +373,7 @@ mod tests {
             update_check: false,
             confirm_actions: false,
             language: LanguageSetting::Fixed(Language::Ja),
+            theme_mode: ThemeMode::Dark,
             glass_style: GlassStyle::Liquid,
             live_glass: true,
         };
@@ -327,7 +391,16 @@ mod tests {
         assert!(!Settings::parse("update_check=false\n").update_check);
         assert!(!Settings::parse("confirm_actions=false\n").confirm_actions);
         assert_eq!(parsed.language, LanguageSetting::Fixed(Language::Ru));
-        assert_eq!(parsed.glass_style, GlassStyle::Light);
+        assert_eq!(parsed.theme_mode, ThemeMode::Light);
+        assert_eq!(parsed.glass_style, GlassStyle::Liquid);
+        assert_eq!(
+            Settings::parse("theme=dark\nglass_style=standard\n").theme_mode,
+            ThemeMode::Dark
+        );
+        assert!(!Settings::parse("theme=light\n").resolved_dark(true));
+        assert!(Settings::parse("theme=dark\n").resolved_dark(false));
+        assert!(Settings::parse("theme=auto\n").resolved_dark(true));
+        assert!(!Settings::parse("theme=auto\n").resolved_dark(false));
         assert_eq!(
             Settings::parse("glass_style=lite\n").glass_style,
             GlassStyle::Lite

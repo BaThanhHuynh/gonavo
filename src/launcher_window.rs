@@ -597,7 +597,10 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
     let trace = std::env::var_os("GONAVO_UI_TIMING_FILE")
         .map(|path| OpenOptions::new().append(true).create(true).open(path))
         .transpose()?;
-    let initial_style = settings.glass_style;
+    let initial_theme = theme(
+        settings.glass_style,
+        settings.resolved_dark(crate::menu::system_dark()),
+    );
     let latest_generation = Arc::new(AtomicU64::new(0));
     let worker_generation = latest_generation.clone();
     let ui = Box::new(Ui {
@@ -612,7 +615,7 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         edit_font: Cell::new(null_mut()),
         scene: RefCell::new(None),
         fonts: RefCell::new(Fonts::new(lang).map_err(io::Error::other)?),
-        theme: Cell::new(theme(initial_style)),
+        theme: Cell::new(initial_theme),
         luminance: Cell::new(0.35),
         cursor: Cell::new(None),
         settings_hover: Cell::new(false),
@@ -1121,7 +1124,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
             _ => {}
         },
         WM_SETTINGCHANGE | WM_THEMECHANGED => {
-            let next_theme = theme(ui.settings.borrow().glass_style);
+            let next_theme = {
+                let settings = ui.settings.borrow();
+                theme(
+                    settings.glass_style,
+                    settings.resolved_dark(crate::menu::system_dark()),
+                )
+            };
             ui.theme.set(next_theme);
             ui.still.set(reduced_motion());
             if !uses_lens(next_theme) {
@@ -1508,12 +1517,11 @@ impl Ui {
         let mut tint = theme.panel;
         if theme.glass {
             let lum = self.luminance.get();
-            tint.a = if !theme.dark {
-                0.62 + ((0.65 - lum) / 0.50).clamp(0.0, 1.0) * 0.20
-            } else if theme.liquid {
-                0.26 + ((lum - 0.30) / 0.50).clamp(0.0, 1.0) * 0.32
-            } else {
-                0.42 + ((lum - 0.35) / 0.45).clamp(0.0, 1.0) * 0.36
+            tint.a = match (theme.dark, theme.liquid) {
+                (false, true) => 0.32 + ((0.65 - lum) / 0.55).clamp(0.0, 1.0) * 0.40,
+                (false, false) => 0.44 + ((0.65 - lum) / 0.55).clamp(0.0, 1.0) * 0.22,
+                (true, true) => 0.22 + ((lum - 0.28) / 0.62).clamp(0.0, 1.0) * 0.48,
+                (true, false) => 0.38 + ((lum - 0.35) / 0.45).clamp(0.0, 1.0) * 0.32,
             };
         }
         tint
@@ -1827,7 +1835,11 @@ impl Ui {
                 x: cursor.x,
                 y: cursor.y,
                 right_align: false,
-                dark: None,
+                dark: Some(
+                    self.settings
+                        .borrow()
+                        .resolved_dark(crate::menu::system_dark()),
+                ),
                 initial_hover: false,
                 anchor: None,
             },
@@ -1862,13 +1874,14 @@ impl Ui {
         let next_lang = settings.resolved_language();
         let lang_changed = next_lang != self.lang.get();
         let style = settings.glass_style;
+        let dark = settings.resolved_dark(crate::menu::system_dark());
         let wanted = if self.fixed_hotkey {
             None
         } else {
             Hotkey::parse(&settings.hotkey)
         };
         self.settings.replace(settings);
-        let next_theme = theme(style);
+        let next_theme = theme(style, dark);
         self.theme.set(next_theme);
         self.still.set(reduced_motion());
         if !next_theme.liquid {
@@ -1966,7 +1979,13 @@ impl Ui {
         unsafe { KillTimer(hwnd, IDLE_TRIM_TIMER) };
         self.maybe_refresh_apps();
         self.maybe_refresh_bookmarks();
-        let next_theme = theme(self.settings.borrow().glass_style);
+        let next_theme = {
+            let settings = self.settings.borrow();
+            theme(
+                settings.glass_style,
+                settings.resolved_dark(crate::menu::system_dark()),
+            )
+        };
         self.theme.set(next_theme);
         self.still.set(reduced_motion());
         let mut before = RECT::default();
@@ -5102,7 +5121,7 @@ fn uses_lens(theme: Theme) -> bool {
     theme.glass && theme.liquid
 }
 
-fn theme(style: GlassStyle) -> Theme {
+fn theme(style: GlassStyle, dark: bool) -> Theme {
     let mut contrast = HIGHCONTRASTW {
         cbSize: size_of::<HIGHCONTRASTW>() as u32,
         ..Default::default()
@@ -5143,8 +5162,8 @@ fn theme(style: GlassStyle) -> Theme {
         };
     }
     let white = |a| color(1.0, 1.0, 1.0, a);
-    match style {
-        GlassStyle::Standard => Theme {
+    match (style, dark) {
+        (GlassStyle::Standard, true) => Theme {
             glass: true,
             dark: true,
             liquid: false,
@@ -5157,7 +5176,7 @@ fn theme(style: GlassStyle) -> Theme {
             panel: color(0.09, 0.07, 0.06, 0.42),
             text: white(0.95),
             field_text: white(0.96),
-            muted: white(0.55),
+            muted: white(0.58),
             placeholder: white(0.50),
             selection: white(0.12),
             selected_text: white(1.0),
@@ -5166,20 +5185,42 @@ fn theme(style: GlassStyle) -> Theme {
             tile: white(0.08),
             optics: Optics::default(),
         },
-        GlassStyle::Liquid => Theme {
+        (GlassStyle::Standard, false) => Theme {
+            glass: true,
+            dark: false,
+            liquid: false,
+            high_contrast: false,
+            blur: 16.0,
+            vibrance: 1.55,
+            rim_strength: 0.95,
+            bar_top: color(1.0, 1.0, 1.0, 0.28),
+            bar_bottom: color(0.95, 0.96, 0.98, 0.12),
+            panel: color(0.97, 0.98, 1.0, 0.50),
+            text: color(0.06, 0.07, 0.10, 0.96),
+            field_text: color(0.04, 0.05, 0.08, 0.98),
+            muted: color(0.20, 0.22, 0.27, 0.76),
+            placeholder: color(0.24, 0.27, 0.33, 0.60),
+            selection: color(0.04, 0.45, 0.96, 0.15),
+            selected_text: white(1.0),
+            accent: color(0.04, 0.45, 0.96, 1.0),
+            chip: color(0.0, 0.0, 0.0, 0.06),
+            tile: color(0.0, 0.0, 0.0, 0.07),
+            optics: Optics::default(),
+        },
+        (GlassStyle::Liquid, true) => Theme {
             glass: true,
             dark: true,
             liquid: true,
             high_contrast: false,
-            blur: 18.0,
-            vibrance: 1.9,
-            rim_strength: 1.15,
-            bar_top: color(0.05, 0.06, 0.09, 0.56),
-            bar_bottom: color(0.09, 0.10, 0.14, 0.34),
-            panel: color(0.06, 0.07, 0.10, 0.30),
+            blur: 14.0,
+            vibrance: 1.55,
+            rim_strength: 1.18,
+            bar_top: color(0.03, 0.04, 0.07, 0.48),
+            bar_bottom: color(0.06, 0.07, 0.11, 0.28),
+            panel: color(0.04, 0.05, 0.08, 0.28),
             text: white(0.97),
             field_text: white(0.98),
-            muted: white(0.64),
+            muted: white(0.68),
             placeholder: white(0.56),
             selection: white(0.16),
             selected_text: white(1.0),
@@ -5187,39 +5228,48 @@ fn theme(style: GlassStyle) -> Theme {
             chip: white(0.10),
             tile: white(0.11),
             optics: Optics {
-                refract: 12.0,
-                band: 20.0,
-                bar_frost: 1.0,
-                panel_frost: 1.45,
+                refract: 13.0,
+                band: 22.0,
+                bar_frost: 0.72,
+                panel_frost: 1.12,
                 magnify: 0.06,
                 split: 0.08,
                 sheen: 1.0,
-                tint: 0.85,
+                tint: 0.80,
             },
         },
-        GlassStyle::Light => Theme {
+        (GlassStyle::Liquid, false) | (GlassStyle::Light, _) => Theme {
             glass: true,
             dark: false,
-            liquid: false,
+            liquid: true,
             high_contrast: false,
-            blur: 18.0,
-            vibrance: 1.55,
-            rim_strength: 1.0,
-            bar_top: color(1.0, 1.0, 1.0, 0.72),
-            bar_bottom: color(0.95, 0.96, 0.98, 0.56),
-            panel: color(0.96, 0.97, 0.99, 0.68),
-            text: color(0.08, 0.09, 0.11, 0.96),
-            field_text: color(0.06, 0.07, 0.09, 0.98),
-            muted: color(0.24, 0.26, 0.30, 0.72),
-            placeholder: color(0.28, 0.30, 0.35, 0.58),
-            selection: color(0.04, 0.45, 0.96, 0.16),
+            blur: 14.0,
+            vibrance: 1.50,
+            rim_strength: 1.15,
+            bar_top: color(0.99, 0.995, 1.0, 0.36),
+            bar_bottom: color(0.95, 0.96, 0.98, 0.24),
+            panel: color(0.97, 0.98, 1.0, 0.34),
+            text: color(0.06, 0.07, 0.10, 0.96),
+            field_text: color(0.04, 0.05, 0.08, 0.98),
+            muted: color(0.18, 0.21, 0.26, 0.78),
+            placeholder: color(0.22, 0.25, 0.31, 0.62),
+            selection: color(0.04, 0.45, 0.96, 0.15),
             selected_text: white(1.0),
             accent: color(0.04, 0.45, 0.96, 1.0),
-            chip: color(0.0, 0.0, 0.0, 0.06),
+            chip: color(0.0, 0.0, 0.0, 0.07),
             tile: color(0.0, 0.0, 0.0, 0.07),
-            optics: Optics::default(),
+            optics: Optics {
+                refract: 13.0,
+                band: 22.0,
+                bar_frost: 0.72,
+                panel_frost: 1.10,
+                magnify: 0.06,
+                split: 0.08,
+                sheen: 1.0,
+                tint: 0.75,
+            },
         },
-        GlassStyle::Lite => Theme {
+        (GlassStyle::Lite, true) => Theme {
             glass: false,
             dark: true,
             liquid: false,
@@ -5239,6 +5289,28 @@ fn theme(style: GlassStyle) -> Theme {
             accent: color(0.04, 0.45, 0.96, 1.0),
             chip: white(0.08),
             tile: white(0.09),
+            optics: Optics::default(),
+        },
+        (GlassStyle::Lite, false) => Theme {
+            glass: false,
+            dark: false,
+            liquid: false,
+            high_contrast: false,
+            blur: 0.0,
+            vibrance: 1.0,
+            rim_strength: 0.55,
+            bar_top: color(0.98, 0.985, 0.995, 0.98),
+            bar_bottom: color(0.95, 0.96, 0.98, 0.98),
+            panel: color(0.96, 0.97, 0.985, 0.98),
+            text: color(0.07, 0.08, 0.10, 0.96),
+            field_text: color(0.05, 0.06, 0.08, 0.98),
+            muted: color(0.24, 0.27, 0.32, 0.76),
+            placeholder: color(0.28, 0.31, 0.37, 0.60),
+            selection: color(0.04, 0.45, 0.96, 0.14),
+            selected_text: white(1.0),
+            accent: color(0.04, 0.45, 0.96, 1.0),
+            chip: color(0.0, 0.0, 0.0, 0.06),
+            tile: color(0.0, 0.0, 0.0, 0.07),
             optics: Optics::default(),
         },
     }
@@ -5886,21 +5958,23 @@ mod tests {
         }
 
         let styles = [
-            ("standard", super::GlassStyle::Standard),
-            ("liquid", super::GlassStyle::Liquid),
-            ("light", super::GlassStyle::Light),
-            ("lite", super::GlassStyle::Lite),
+            ("standard_dark", super::GlassStyle::Standard, true),
+            ("standard_light", super::GlassStyle::Standard, false),
+            ("liquid_dark", super::GlassStyle::Liquid, true),
+            ("liquid_light", super::GlassStyle::Liquid, false),
+            ("lite_dark", super::GlassStyle::Lite, true),
+            ("lite_light", super::GlassStyle::Lite, false),
         ];
 
-        for (style_name, style) in styles {
-            let theme = super::theme(style);
+        for (style_name, style, dark) in styles {
+            let theme = super::theme(style, dark);
             for (lang_name, lang) in [
                 ("vi", super::Language::Vi),
                 ("en", super::Language::En),
                 ("ru", super::Language::Ru),
                 ("de", super::Language::De),
             ] {
-                if style_name != "standard" && lang_name != "vi" {
+                if style_name != "standard_dark" && lang_name != "vi" {
                     continue;
                 }
                 let fonts = super::Fonts::new(lang).unwrap();
@@ -6198,8 +6272,8 @@ mod tests {
                     &format!("launcher_{style_name}_{lang_name}_search.bmp"),
                     false,
                 );
-                if style_name == "standard" && lang_name == "vi" {
-                    render_frame("launcher_standard_vi_modes.bmp", true);
+                if style_name == "standard_dark" && lang_name == "vi" {
+                    render_frame("launcher_standard_dark_vi_modes.bmp", true);
                 }
             }
         }
@@ -6207,10 +6281,34 @@ mod tests {
 
     #[test]
     fn lens_scope_and_spring_motion_stay_within_window_bounds() {
-        assert!(super::uses_lens(super::theme(super::GlassStyle::Liquid)));
-        assert!(!super::uses_lens(super::theme(super::GlassStyle::Standard)));
-        assert!(!super::uses_lens(super::theme(super::GlassStyle::Light)));
-        assert!(!super::uses_lens(super::theme(super::GlassStyle::Lite)));
+        assert!(super::uses_lens(super::theme(
+            super::GlassStyle::Liquid,
+            true
+        )));
+        assert!(super::uses_lens(super::theme(
+            super::GlassStyle::Liquid,
+            false
+        )));
+        assert!(super::uses_lens(super::theme(
+            super::GlassStyle::Light,
+            true
+        )));
+        assert!(!super::uses_lens(super::theme(
+            super::GlassStyle::Standard,
+            true
+        )));
+        assert!(!super::uses_lens(super::theme(
+            super::GlassStyle::Standard,
+            false
+        )));
+        assert!(!super::uses_lens(super::theme(
+            super::GlassStyle::Lite,
+            true
+        )));
+        assert!(!super::uses_lens(super::theme(
+            super::GlassStyle::Lite,
+            false
+        )));
         for step in 0..=100 {
             let t = step as f32 * 0.005;
             let zoom = super::ARRIVE.settle(super::ARRIVE_ZOOM, 1.0, t).min(1.0);

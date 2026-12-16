@@ -143,7 +143,7 @@ Right-click a result, or press `Shift+F10`, for Open file location, Copy, Copy p
 
 Open Settings with `Ctrl+,` or from the tray icon.
 
-- General: the shortcut that opens Gonavo, the interface language, the look, an optional live glass background switch for Liquid Glass (off by default), starting at Windows sign-in, and whether system actions ask for confirmation. The look can be Liquid Glass (the default), Standard Glass, Light Glass, or Lite, which turns blur off for longer battery life and low-end graphics.
+- General: the shortcut that opens Gonavo, the interface language, the theme (Auto following Windows, Dark, or Light), the glass appearance, an optional live glass background switch for Liquid Glass (off by default), starting at Windows sign-in, and whether system actions ask for confirmation. The appearance can be Liquid Glass (the default, with both Light and Dark refracting glass), Standard Glass, or Lite, which turns blur off for longer battery life and low-end graphics.
 - Search: the drives to search, web search suggestions, and the status of the indexing service.
 - Updates: automatic update checks, the newest release and its release notes.
 

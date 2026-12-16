@@ -141,6 +141,11 @@ float4 ps_main(float4 position : SV_Position) : SV_Target
     float luma = dot(glass, float3(0.2126, 0.7152, 0.0722));
     glass = max(lerp(luma.xxx, glass, optics.y), 0.0);
 
+    bool dark = light.w > 0.5;
+    if (dark)
+    {
+        glass *= 1.0 - m.tint.a * 0.55;
+    }
     glass = lerp(glass, m.tint.rgb, m.tint.a);
 
     float2 to_light = normalize(float2(-0.55, -0.83));
@@ -154,7 +159,6 @@ float4 ps_main(float4 position : SV_Position) : SV_Target
     float facing = dot(dir, to_light);
     float lit = saturate(facing);
     float back = saturate(-facing);
-    bool dark = light.w > 0.5;
 
     float rim = m.optic.w;
     float3 white = float3(1.0, 1.0, 1.0);
@@ -162,23 +166,23 @@ float4 ps_main(float4 position : SV_Position) : SV_Target
     {
         float rim_width = optics.w * unit;
         float line_ = 1.0 - smoothstep(0.0, rim_width, depth);
-        float hair = 1.0 - smoothstep(0.0, 0.6 * unit, depth);
+        float hair = 1.0 - smoothstep(0.0, (dark ? 0.6 : 0.95) * unit, depth);
         float rim_light = line_ * (0.10 + 0.62 * (lit * sqrt(lit)) + 0.30 * (back * back)) * rim;
         glass = lerp(glass, white, saturate(rim_light) * (dark ? 0.85 : 1.0));
 
         float fresnel = (edge * edge * edge) * (0.05 + 0.10 * lit) * rim;
         glass += fresnel * (dark ? 0.7 : 1.0);
 
-        glass *= 1.0 - (edge * edge * sqrt(edge)) * back * (dark ? 0.22 : 0.10) * rim;
+        glass *= 1.0 - (edge * edge * sqrt(edge)) * back * (dark ? 0.22 : 0.14) * rim;
 
-        float outline = hair * (dark ? 0.35 : 0.12) * rim * (1.0 - lit);
-        glass = lerp(glass, dark ? float3(0.0, 0.0, 0.0) : float3(0.35, 0.38, 0.45), outline * 0.5);
+        float outline = hair * rim * (dark ? (0.35 * (1.0 - lit)) : (0.30 + 0.36 * (1.0 - lit)));
+        glass = lerp(glass, dark ? float3(0.0, 0.0, 0.0) : float3(0.28, 0.32, 0.40), saturate(outline) * 0.5);
     }
 
     float2 half_size = half_of(w);
     float from_top = saturate((local.y + half_size.y) / max(half_size.y * 1.15, 1.0));
     float above = 1.0 - from_top;
-    glass += white * optics.z * above * above * 0.10;
+    glass += white * optics.z * above * above * (dark ? 0.06 : 0.11);
 
     glass = saturate(glass);
     return float4(glass * cover, cover);

@@ -9,7 +9,7 @@ use crate::motion::{
 };
 use crate::notes::{self, Notes};
 use crate::pipe::wide;
-use crate::settings::{self, ALL_GLASS_STYLES, HOTKEYS, Settings};
+use crate::settings::{self, ALL_GLASS_STYLES, ALL_THEME_MODES, HOTKEYS, Settings};
 use crate::symbols::{self, Symbol};
 use crate::update::{self, Release};
 use std::cell::{Cell, RefCell};
@@ -76,7 +76,7 @@ const WHEEL_STEP: f32 = 48.0;
 const PAGE_UPDATES: usize = 2;
 const PAGE_ABOUT: usize = 3;
 const WIDTH: f32 = 700.0;
-const HEIGHT: f32 = 500.0;
+const HEIGHT: f32 = 540.0;
 const SIDE_W: f32 = 231.0;
 const SIDE_ROW: f32 = 32.0;
 const SIDE_TOP: f32 = 74.0;
@@ -116,6 +116,7 @@ enum Hit {
     Toggle(Switch),
     Hotkey,
     Language,
+    Theme,
     Appearance,
     UpdateAction,
     OpenReleases,
@@ -760,7 +761,7 @@ impl Window {
             held: None,
             search_drawn: Cell::new(Spring::at(0.0)),
             notes_drawn: Cell::new(Spring::at(0.0)),
-            dark: system_dark(),
+            dark: settings.resolved_dark(system_dark()),
             high_contrast: system_high_contrast(),
             page,
             settings,
@@ -885,7 +886,7 @@ impl Window {
 
     fn sync_theme(&mut self) {
         self.high_contrast = system_high_contrast();
-        self.dark = system_dark();
+        self.dark = self.settings.resolved_dark(system_dark());
         self.still = reduced_motion();
         if !self.hwnd.is_null() {
             self.frame();
@@ -1281,7 +1282,7 @@ impl Window {
             x0,
             x1,
             y,
-            &[ROW_H, ROW_H, ROW_H, live_h, ROW_H],
+            &[ROW_H, ROW_H, ROW_H, ROW_H, live_h, ROW_H],
         );
         let row = rect(x0, y, x1, y + ROW_H);
         let area = self.popup(painter, pal, row, &self.settings.hotkey, Hit::Hotkey);
@@ -1305,6 +1306,17 @@ impl Window {
         hits.push((Hit::Language, area));
         y += ROW_H;
         let row = rect(x0, y, x1, y + ROW_H);
+        let theme_label = self.settings.theme_mode.label(lang);
+        let area = self.popup(painter, pal, row, theme_label, Hit::Theme);
+        painter.text(
+            text.general_theme,
+            &self.fonts.body,
+            rect(x0 + 10.0, row.top, area.left - 12.0, row.bottom),
+            pal.text,
+        );
+        hits.push((Hit::Theme, area));
+        y += ROW_H;
+        let row = rect(x0, y, x1, y + ROW_H);
         let style_label = self.settings.glass_style.label(lang);
         let area = self.popup(painter, pal, row, style_label, Hit::Appearance);
         painter.text(
@@ -1316,7 +1328,10 @@ impl Window {
         hits.push((Hit::Appearance, area));
         y += ROW_H;
         let row = rect(x0, y, x1, y + ROW_H);
-        let liquid = self.settings.glass_style == settings::GlassStyle::Liquid;
+        let liquid = matches!(
+            self.settings.glass_style,
+            settings::GlassStyle::Liquid | settings::GlassStyle::Light
+        );
         painter.text(
             text.general_live_glass,
             &self.fonts.body,
@@ -2702,6 +2717,7 @@ fn click(hwnd: HWND, x: i32, y: i32) {
         }
         Hit::Hotkey => choose_hotkey(hwnd),
         Hit::Language => choose_language(hwnd),
+        Hit::Theme => choose_theme(hwnd),
         Hit::Appearance => choose_appearance(hwnd),
         Hit::UpdateAction => trigger_update_action(),
         Hit::OpenReleases => open_releases_page(),
@@ -2903,6 +2919,61 @@ fn popup_origin(hwnd: HWND, anchor: &D2D_RECT_F, scale: f32) -> (POINT, RECT) {
         bottom: far.y,
     };
     (far, button)
+}
+
+fn choose_theme(hwnd: HWND) {
+    let Some((anchor, current, active, scale, dark)) = with(|window| {
+        (
+            window.popup_anchor(Hit::Theme),
+            window.settings.theme_mode,
+            window.lang(),
+            unsafe { GetDpiForWindow(window.hwnd) } as f32 / 96.0,
+            window.dark,
+        )
+    }) else {
+        return;
+    };
+    let Some(anchor) = anchor else { return };
+    let entries: Vec<crate::menu::Entry> = ALL_THEME_MODES
+        .iter()
+        .enumerate()
+        .map(|(index, option)| {
+            crate::menu::Entry::checked_item(index + 1, option.label(active), *option == current)
+        })
+        .collect();
+    let (point, button) = popup_origin(hwnd, &anchor, scale);
+    let chosen = crate::menu::show(
+        hwnd,
+        entries,
+        crate::menu::Options {
+            x: point.x,
+            y: point.y + 4,
+            right_align: true,
+            dark: Some(dark),
+            initial_hover: false,
+            anchor: Some(button),
+        },
+    );
+    let Some(&picked) = chosen
+        .checked_sub(1)
+        .and_then(|index| ALL_THEME_MODES.get(index))
+    else {
+        return;
+    };
+    if picked == current {
+        return;
+    }
+    let Some((mut settings, owner)) = with(|window| (window.settings.clone(), window.owner)) else {
+        return;
+    };
+    settings.theme_mode = picked;
+    if commit(&settings, owner) {
+        with(|window| {
+            window.settings = settings;
+            window.sync_theme();
+            window.invalidate();
+        });
+    }
 }
 
 fn choose_appearance(hwnd: HWND) {
@@ -3500,6 +3571,7 @@ mod tests {
                     };
                     let hotkey = find(Hit::Hotkey).unwrap();
                     let lang_hit = find(Hit::Language).unwrap();
+                    let theme_hit = find(Hit::Theme).unwrap();
                     let style_hit = find(Hit::Appearance).unwrap();
                     let startup_hit = find(Hit::Toggle(Switch::Startup)).unwrap();
                     let confirm_hit = find(Hit::Toggle(Switch::ConfirmActions)).unwrap();
@@ -3522,6 +3594,11 @@ mod tests {
                             .width(text.general_language, &window.fonts.body)
                             <= lang_hit.left - (x0 + 10.0) - 8.0,
                         "general_language overflows in {lang:?}"
+                    );
+                    assert!(
+                        window.fonts.width(text.general_theme, &window.fonts.body)
+                            <= theme_hit.left - (x0 + 10.0) - 8.0,
+                        "general_theme overflows in {lang:?}"
                     );
                     assert!(
                         window

@@ -2,6 +2,80 @@
 
 Each version starts with a short summary, followed by a list of changes, written in every interface language: Vietnamese, English, Simplified Chinese, Japanese, Russian, Korean, Spanish, French and German. Gonavo shows the section that matches its interface language in Settings > Updates, and the release workflow publishes the same section on GitHub Releases.
 
+## v0.2.40
+
+### Tiếng Việt
+
+Tách riêng tùy chọn chế độ sáng/tối (Tự động, Tối, Sáng) đồng bộ toàn bộ giao diện và tinh chỉnh lại quang học Kính lỏng để kính trong trẻo, không bị đục trên cả nền sáng lẫn nền tối.
+
+- Thêm mục Giao diện (Tự động / Tối / Sáng, tương ứng khóa `theme` trong `settings.ini`, mặc định Tự động theo Windows) trong Cài đặt > Chung, đồng bộ nhất quán giữa trình khởi chạy, menu chuột phải, menu khay hệ thống và cửa sổ Cài đặt.
+- Hỗ trợ Kính lỏng khúc xạ Direct3D 11 cho cả chế độ Sáng và Tối, kết hợp độ mờ gọn hơn, viền mảnh tách nền tốt trên cửa sổ trắng và hấp thụ quang học cho kính tối để không còn cảm giác đục xám hay trắng đục.
+- Rút gọn mục Hiệu ứng kính còn 3 vật liệu rõ ràng (Kính lỏng, Kính mờ chuẩn, Nhẹ máy), mỗi vật liệu đều có đủ bản Sáng và Tối; cấu hình cũ `glass_style=light` tự động chuyển sang `theme=light` với Kính lỏng.
+
+### English
+
+Added a unified Theme setting (Auto, Dark, Light) synchronized across every window and refined Liquid Glass optics so both Light and Dark glass look crisp and clear instead of cloudy.
+
+- Added a Theme selector (Auto / Dark / Light, stored as `theme` in `settings.ini`, defaulting to Auto following Windows) under Settings > General, keeping the launcher, context menus, tray menu and Settings window in sync.
+- Enabled the Direct3D 11 refracting Liquid Glass lens for both Light and Dark themes, with cleaner frost levels, a crisp hairline perimeter on white windows, and smoked light absorption on dark glass to eliminate murky gray or milky white haze.
+- Streamlined Appearance to three materials (Liquid Glass, Standard Glass and Lite), each with tailored Light and Dark palettes; existing `glass_style=light` configs migrate automatically to Light Liquid Glass.
+
+### 简体中文
+
+新增全局主题切换（自动、深色、浅色）并重新调校液态玻璃光学效果，让浅色与深色玻璃在任意背景下都清透自然、不再发灰发白。
+
+- 在“设置 > 常规”中新增“主题”选项（自动 / 深色 / 浅色，对应 `settings.ini` 中的 `theme`，默认自动跟随 Windows），让启动器、右键菜单、托盘菜单与设置窗口保持一致。
+- 为浅色与深色模式同时启用 Direct3D 11 折射液态玻璃镜头，配合更通透的雾度、白色窗口上的细腻边框以及深色玻璃的吸光衰减，消除浑浊发灰与乳白感。
+- 将“外观效果”精简为液态玻璃、标准毛玻璃和轻量三种材质，均提供浅色与深色配色；旧配置中的 `glass_style=light` 会自动迁移为浅色液态玻璃。
+
+### 日本語
+
+すべてのウィンドウで同期するテーマ設定（自動・ダーク・ライト）を追加し、ライト・ダーク両モードで濁りのない透明感が出るようリキッドグラスの光学表現を調整しました。
+
+- 「設定 > 一般」に「テーマ」（自動 / ダーク / ライト、`settings.ini` の `theme`、既定は Windows に連動する自動）を追加し、ランチャー、コンテキストメニュー、トレイメニュー、設定画面を統一しました。
+- ライト・ダーク両方で Direct3D 11 屈折リキッドグラスレンズを有効にし、ぼかし量・白いウィンドウ上での極細エッジ・ダークガラスの光吸収を調整して白濁やくすみを解消しました。
+- 「外観」をリキッドグラス、標準グラス、軽量の 3 種類に整理し、それぞれにライト・ダーク配色を用意しました。従来の `glass_style=light` は自動でライトのリキッドグラスへ移行されます。
+
+### Русский
+
+Добавлен единый выбор темы (Авто, Тёмная, Светлая) для всех окон и перенастроена оптика «Жидкого стекла», чтобы стекло оставалось чистым и прозрачным без мутности.
+
+- В разделе Настройки > Общие появился пункт «Тема» (Авто / Тёмная / Светлая, ключ `theme` в `settings.ini`, по умолчанию Авто по системе), синхронизирующий окно поиска, контекстные меню, меню трея и настройки.
+- Преломляющая линза Direct3D 11 в режиме «Жидкое стекло» теперь работает и в светлой, и в тёмной теме, с более чистым размытием, тонкой кромкой на белых окнах и оптическим затемнением для тёмного стекла без мутно-серой дымки.
+- Список «Оформление» упрощён до трёх материалов («Жидкое стекло», «Обычное стекло», «Лёгкий»), каждый со светлой и тёмной палитрой; прежний параметр `glass_style=light` автоматически переносится на светлое «Жидкое стекло».
+
+### 한국어
+
+모든 창에 동기화되는 테마 설정(자동, 다크, 라이트)을 추가하고, 라이트와 다크 모두 탁하지 않고 투명하게 보이도록 리퀴드 글래스 광학 표현을 다듬었습니다.
+
+- 설정 > 일반에 테마 선택(자동 / 다크 / 라이트, `settings.ini`의 `theme`, 기본값은 Windows 설정을 따르는 자동)을 추가해 런처, 컨텍스트 메뉴, 트레이 메뉴, 설정 창을 일관되게 맞췄습니다.
+- 라이트와 다크 테마 모두에서 Direct3D 11 굴절 리퀴드 글래스 렌즈를 사용하며, 더 선명한 블러, 흰 창 위에서도 또렷한 테두리, 다크 글래스의 광흡수 보정으로 뿌연 회색·우윳빛 느낌을 없앴습니다.
+- 화면 스타일을 리퀴드 글래스, 기본 글래스, 가볍게 3가지로 정리하고 각 스타일에 라이트/다크 팔레트를 제공하며, 기존 `glass_style=light` 설정은 라이트 리퀴드 글래스로 자동 전환됩니다.
+
+### Español
+
+Se añadió un ajuste unificado de Tema (Automático, Oscuro, Claro) sincronizado en todas las ventanas y se ajustó la óptica de Cristal líquido para eliminar el aspecto opaco o turbio.
+
+- Se incorporó el selector Tema (Automático / Oscuro / Claro, clave `theme` en `settings.ini`, por defecto Automático según Windows) en Configuración > General para sincronizar el lanzador, los menús contextuales, el menú de bandeja y Configuración.
+- Se activó la lente refractiva Direct3D 11 de Cristal líquido tanto en tema Claro como Oscuro, con un desenfoque más limpio, borde sutil definido sobre ventanas blancas y absorción óptica en cristal oscuro para evitar tonos grisáceos o lechosos.
+- Se simplificó Apariencia a tres materiales (Cristal líquido, Cristal estándar y Ligero), cada uno con variantes Clara y Oscura; la configuración anterior `glass_style=light` migra automáticamente a Cristal líquido claro.
+
+### Français
+
+Ajout d’un réglage de Thème unifié (Automatique, Sombre, Clair) synchronisé sur toutes les fenêtres et réglage optique de Verre liquide pour un rendu limpide sans voile terne.
+
+- Ajout du choix Thème (Automatique / Sombre / Clair, clé `theme` dans `settings.ini`, Automatique par défaut selon Windows) dans Paramètres > Général afin de synchroniser le lanceur, les menus contextuels, le menu de la barre d’état et Paramètres.
+- Activation de la lentille réfractive Direct3D 11 de Verre liquide en mode Clair comme en mode Sombre, avec un flou plus net, une fine bordure lisible sur fond blanc et une absorption optique du verre sombre qui supprime l’aspect grisâtre ou laiteux.
+- Simplification d’Apparence à trois styles (Verre liquide, Verre standard et Léger), chacun décliné en Clair et Sombre ; l’ancienne valeur `glass_style=light` migre automatiquement vers Verre liquide clair.
+
+### Deutsch
+
+Eine einheitliche Design-Auswahl (Automatisch, Dunkel, Hell) für alle Fenster wurde ergänzt und die Optik von Flüssigglas überarbeitet, sodass helle und dunkle Glasflächen klar statt milchig wirken.
+
+- Unter Einstellungen > Allgemein gibt es nun die Option Design (Automatisch / Dunkel / Hell, Schlüssel `theme` in `settings.ini`, standardmäßig Automatisch nach Windows), die Launcher, Kontextmenüs, Infoleisten-Menü und Einstellungen synchron hält.
+- Die brechende Direct3D-11-Linse von Flüssigglas arbeitet nun im hellen wie im dunklen Design, mit saubererer Unschärfe, feiner Kontur auf weißen Fenstern und optischer Lichtabsorption bei dunklem Glas gegen grauen oder milchigen Schleier.
+- Das Erscheinungsbild wurde auf drei Materialien (Flüssigglas, Standard-Glas, Leicht) mit jeweils heller und dunkler Palette gestrafft; ältere Einträge mit `glass_style=light` werden automatisch auf helles Flüssigglas umgestellt.
+
 ## v0.2.39
 
 ### Tiếng Việt

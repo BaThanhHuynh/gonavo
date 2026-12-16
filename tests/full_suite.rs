@@ -13,7 +13,7 @@ use gonavo::i18n::{
 };
 use gonavo::launcher::Hotkey;
 use gonavo::menu::Entry;
-use gonavo::settings::{ALL_GLASS_STYLES, HOTKEYS, Settings};
+use gonavo::settings::{ALL_GLASS_STYLES, ALL_THEME_MODES, HOTKEYS, Settings};
 use gonavo::update;
 use std::fs;
 use std::io::Write;
@@ -335,6 +335,9 @@ fn full_i18n_all_nine_languages_complete_and_non_empty() {
             page_about,
             general_hotkey,
             general_language,
+            general_theme,
+            theme_dark,
+            theme_light,
             general_appearance,
             style_standard,
             style_liquid,
@@ -467,6 +470,9 @@ fn full_i18n_all_nine_languages_complete_and_non_empty() {
             page_about,
             general_hotkey,
             general_language,
+            general_theme,
+            theme_dark,
+            theme_light,
             general_appearance,
             style_standard,
             style_liquid,
@@ -554,6 +560,9 @@ fn full_i18n_all_nine_languages_complete_and_non_empty() {
         for style in ALL_GLASS_STYLES {
             assert!(!style.label(lang).is_empty());
         }
+        for theme in ALL_THEME_MODES {
+            assert!(!theme.label(lang).is_empty());
+        }
         for setting in ALL_SETTINGS {
             assert!(!setting.menu_label(lang).is_empty());
         }
@@ -581,23 +590,26 @@ fn full_menu_settings_and_update_helpers() {
     for hotkey in HOTKEYS {
         assert!(Hotkey::parse(hotkey).is_some());
     }
-    for style in ALL_GLASS_STYLES {
-        for lang_setting in ALL_SETTINGS {
-            let s = Settings {
-                hotkey: "Ctrl+Space".to_owned(),
-                excluded: "DE".to_owned(),
-                web_suggestions: false,
-                update_check: false,
-                confirm_actions: false,
-                language: lang_setting,
-                glass_style: style,
-                live_glass: true,
-            };
-            let parsed = Settings::parse(&s.render());
-            assert_eq!(parsed, s);
-            assert!(parsed.searches(std::path::Path::new(r"C:\test.txt")));
-            assert!(!parsed.searches(std::path::Path::new(r"D:\test.txt")));
-            assert!(!parsed.searches(std::path::Path::new(r"E:\test.txt")));
+    for theme in ALL_THEME_MODES {
+        for style in ALL_GLASS_STYLES {
+            for lang_setting in ALL_SETTINGS {
+                let s = Settings {
+                    hotkey: "Ctrl+Space".to_owned(),
+                    excluded: "DE".to_owned(),
+                    web_suggestions: false,
+                    update_check: false,
+                    confirm_actions: false,
+                    language: lang_setting,
+                    theme_mode: theme,
+                    glass_style: style,
+                    live_glass: true,
+                };
+                let parsed = Settings::parse(&s.render());
+                assert_eq!(parsed, s);
+                assert!(parsed.searches(std::path::Path::new(r"C:\test.txt")));
+                assert!(!parsed.searches(std::path::Path::new(r"D:\test.txt")));
+                assert!(!parsed.searches(std::path::Path::new(r"E:\test.txt")));
+            }
         }
     }
     assert_eq!(
