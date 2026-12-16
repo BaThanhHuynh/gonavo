@@ -33,6 +33,7 @@ use std::mem::{ManuallyDrop, size_of};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -431,6 +432,7 @@ struct PaintCache {
     rim_lit: ID2D1LinearGradientBrush,
     rim_back: ID2D1LinearGradientBrush,
     edge_mask: ID2D1LinearGradientBrush,
+    symbols: Rc<RefCell<symbols::Cache>>,
 }
 
 impl PaintCache {
@@ -466,11 +468,13 @@ impl PaintCache {
             ],
         )?;
         let edge_mask = make_linear(&edge_stops)?;
+        let symbols = Rc::new(RefCell::new(symbols::Cache::new(context)?));
         Ok(Self {
             brush,
             rim_lit,
             rim_back,
             edge_mask,
+            symbols,
         })
     }
 }
@@ -5147,6 +5151,7 @@ struct Painter<'a> {
     rim_lit: ID2D1LinearGradientBrush,
     rim_back: ID2D1LinearGradientBrush,
     edge_mask: ID2D1LinearGradientBrush,
+    symbols: Rc<RefCell<symbols::Cache>>,
     theme: Theme,
 }
 
@@ -5164,6 +5169,7 @@ impl<'a> Painter<'a> {
             rim_lit: cache.rim_lit.clone(),
             rim_back: cache.rim_back.clone(),
             edge_mask: cache.edge_mask.clone(),
+            symbols: cache.symbols.clone(),
             theme,
         }
     }
@@ -5258,12 +5264,20 @@ impl<'a> Painter<'a> {
         size: f32,
         tint: D2D1_COLOR_F,
     ) -> windows::core::Result<()> {
-        symbols::draw(self.context, &self.brush, symbol, (x, y), size, tint)
+        self.symbols
+            .borrow_mut()
+            .draw(self.context, &self.brush, symbol, (x, y), size, tint)
     }
 
     fn tile(&self, symbol: Symbol, area: D2D_RECT_F, tint: u32) -> windows::core::Result<()> {
         if !self.theme.high_contrast {
-            return symbols::tile(self.context, &self.brush, symbol, area, symbols::rgb(tint));
+            return self.symbols.borrow_mut().tile(
+                self.context,
+                &self.brush,
+                symbol,
+                area,
+                symbols::rgb(tint),
+            );
         }
         let width = area.right - area.left;
         self.round(area, width * 0.225, self.theme.tile)?;

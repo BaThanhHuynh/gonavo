@@ -2,6 +2,62 @@
 
 Each version starts with a short summary, followed by a list of changes, written in every interface language: Vietnamese, English, Simplified Chinese, Japanese, Russian, Korean, Spanish, French and German. Gonavo shows the section that matches its interface language in Settings > Updates, and the release workflow publishes the same section on GitHub Releases.
 
+## v0.2.44
+
+### Tiếng Việt
+
+Chuyển bộ đệm hình học và bút vẽ Direct2D của biểu tượng vào vòng đời sở hữu của chính cửa sổ trình khởi chạy thay vì `thread_local!`, tránh nguy cơ kẹt khóa nạp thư viện Windows khi luồng thoát trong khi vẫn giữ trọn mức giảm CPU giao diện.
+
+- Gắn bộ đệm `symbols::Cache` trực tiếp vào `PaintCache` của cửa sổ trình khởi chạy để giải phóng tường minh trên luồng giao diện khi khôi phục thiết bị hoặc đóng cửa sổ.
+
+### English
+
+Moved the Direct2D symbol geometry and brush cache from `thread_local!` storage into the launcher window's own `PaintCache`, eliminating Windows loader-lock deadlock risk on thread teardown while preserving the full UI CPU savings.
+
+- Owned `symbols::Cache` directly inside `PaintCache` so Direct2D resources are released explicitly on the UI thread during device recovery and window destruction.
+
+### 简体中文
+
+将 Direct2D 符号几何与画刷缓存从 `thread_local!` 移入启动器窗口自有的 `PaintCache` 中管理，避免线程退出时触发 Windows 加载器锁死锁，同时保持完整的界面 CPU 优化收益。
+
+- 由窗口的 `PaintCache` 直接持有 `symbols::Cache`，在设备恢复或窗口销毁时于界面线程上显式释放 Direct2D 资源。
+
+### 日本語
+
+Direct2D シンボルのジオメトリとブラシのキャッシュを `thread_local!` からランチャーウィンドウ所有の `PaintCache` へ移し、UI の CPU 削減効果を維持したままスレッド終了時の Windows ローダーロックによるデッドロックを防ぎました。
+
+- `symbols::Cache` をウィンドウの `PaintCache` で直接所有し、デバイス復旧やウィンドウ破棄時に UI スレッド上で明示的に解放するようにしました。
+
+### Русский
+
+Кэш геометрий и кистей Direct2D для векторных значков перенесён из `thread_local!` во владение `PaintCache` окна лаунчера, что устраняет риск взаимоблокировки загрузчика Windows при завершении потоков при сохранении всего выигрыша по CPU.
+
+- `symbols::Cache` теперь хранится напрямую в `PaintCache` окна и явно освобождается в потоке интерфейса при восстановлении устройства или закрытии окна.
+
+### 한국어
+
+Direct2D 기호 지오메트리 및 브러시 캐시를 `thread_local!`에서 런처 창이 직접 소유하는 `PaintCache`로 옮겨, UI CPU 절감 효과를 유지하면서 스레드 종료 시 Windows 로더 락 교착 위험을 없앴습니다.
+
+- `symbols::Cache`를 창의 `PaintCache` 내부에서 직접 소유해 장치 복구와 창 종료 시 UI 스레드에서 명시적으로 해제하도록 변경했습니다.
+
+### Español
+
+Se movió la caché de geometrías y pinceles Direct2D de los símbolos desde `thread_local!` al `PaintCache` propio de la ventana del lanzador, eliminando el riesgo de interbloqueo del cargador de Windows al cerrar hilos y manteniendo todo el ahorro de CPU.
+
+- `symbols::Cache` pasa a pertenecer directamente a `PaintCache` para liberar los recursos Direct2D de forma explícita en el hilo de interfaz durante la recuperación del dispositivo y al cerrar la ventana.
+
+### Français
+
+Déplacement du cache Direct2D des géométries et pinceaux de symboles depuis `thread_local!` vers le `PaintCache` de la fenêtre du lanceur, supprimant tout risque de blocage sur le verrou du chargeur Windows à la fin d’un thread tout en conservant le gain CPU.
+
+- `symbols::Cache` est désormais détenu directement par `PaintCache` afin de libérer explicitement les ressources Direct2D sur le thread d’interface lors de la reprise du périphérique ou de la fermeture de la fenêtre.
+
+### Deutsch
+
+Der Direct2D-Cache für Symbolgeometrien und Pinsel wurde aus `thread_local!` in den fenstereigenen `PaintCache` des Launchers verlagert, wodurch das Risiko einer Windows-Loader-Lock-Verklemmung beim Thread-Ende beseitigt wird und die volle CPU-Ersparnis erhalten bleibt.
+
+- `symbols::Cache` gehört nun direkt zu `PaintCache`, sodass Direct2D-Ressourcen bei der Gerätewiederherstellung und beim Schließen des Fensters explizit im UI-Thread freigegeben werden.
+
 ## v0.2.43
 
 ### Tiếng Việt

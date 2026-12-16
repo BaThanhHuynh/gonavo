@@ -319,7 +319,6 @@ impl Scene {
     }
 
     pub fn recover(&self) -> Result<()> {
-        crate::symbols::release_device_cache();
         let (d2d, dxgi, d3d, hardware) = renew_direct2d()?;
         unsafe {
             self.graphics
@@ -808,7 +807,6 @@ fn renew_direct2d() -> Result<Devices> {
 }
 
 pub fn release_shared() {
-    crate::symbols::release_cache();
     SHARED.with(|slot| slot.replace(None));
 }
 
