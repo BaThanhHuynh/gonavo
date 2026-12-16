@@ -2,6 +2,89 @@
 
 Each version starts with a short summary, followed by a list of changes, written in every interface language: Vietnamese, English, Simplified Chinese, Japanese, Russian, Korean, Spanish, French and German. Gonavo shows the section that matches its interface language in Settings > Updates, and the release workflow publishes the same section on GitHub Releases.
 
+## v0.2.38
+
+### Tiếng Việt
+
+Thêm hiệu ứng Kính lỏng khúc xạ thật bằng Direct3D 11, hoạt ảnh lò xo mượt toàn giao diện và sửa thứ tự ưu tiên lũy thừa trong máy tính.
+
+- Bổ sung hiệu ứng kính khúc xạ thời gian thực cho chế độ Kính lỏng (Liquid Glass) trên GPU phần cứng cùng bộ đổ bóng làm mờ nhẹ bộ nhớ, tự động dự phòng trên máy không hỗ trợ hoặc khi bật Tương phản cao.
+- Thêm công tắc Kính sống theo màn hình trong Cài đặt > Chung (tương ứng khóa `live_glass`, mặc định tắt) để lớp Kính lỏng cập nhật theo nội dung đang chuyển động phía sau cửa sổ.
+- Thêm hoạt ảnh lò xo mượt cho thanh chọn, nút lọc, danh sách kết quả, menu chuột phải và cửa sổ Cài đặt (tự tắt khi bật chế độ giảm chuyển động của Windows), đồng thời dùng chung thiết bị Direct3D cho Cài đặt để giảm bộ nhớ đồ họa.
+- Sửa thứ tự ưu tiên toán tử trong máy tính tích hợp để tính lũy thừa trước dấu âm hoặc dương (`-2^2 = -4`, `(-2)^2 = 4`, `2^-2^2 = 0.0625`).
+
+### English
+
+Added a hardware-accelerated refracting Liquid Glass lens, spring animations across the interface, and a calculator exponent precedence fix.
+
+- Added a Direct3D 11 refracting glass lens with a lightweight GPU frost shader for Liquid Glass on hardware GPUs, falling back automatically when hardware graphics are unavailable or High Contrast is enabled.
+- Added an optional Live glass background toggle under Settings > General (`live_glass` in `settings.ini`, off by default) so Liquid Glass can track moving content behind the window.
+- Added spring animations for selection highlights, filter chips, list transitions, context menus and the Settings window (respecting Windows reduced-motion settings), and shared the Direct3D device with Settings to lower GPU memory use.
+- Fixed calculator operator precedence so exponentiation binds tighter than unary signs while preserving signed exponents and right-associativity (`-2^2 = -4`, `(-2)^2 = 4`, `2^-2^2 = 0.0625`).
+
+### 简体中文
+
+为液态玻璃新增 Direct3D 11 折射透镜效果与全局弹簧动画，并修复内置计算器的幂运算优先级。
+
+- 在支持硬件 GPU 的设备上为液态玻璃新增 Direct3D 11 折射透镜与轻量级着色器模糊，并在无硬件加速或开启高对比度时自动回退。
+- 在“设置 > 常规”中新增“动态玻璃背景”开关（对应 `settings.ini` 中的 `live_glass`，默认关闭），开启后液态玻璃可实时跟随窗口后方的动态画面。
+- 为选中高亮、筛选标签、结果列表、右键菜单和设置窗口加入弹簧动画（遵循 Windows 减少动画设置），并让设置窗口共享 Direct3D 设备以降低显存占用。
+- 修复计算器运算符优先级，使幂运算优先于一元正负号，同时保留带符号指数和右结合性（`-2^2 = -4`、`(-2)^2 = 4`、`2^-2^2 = 0.0625`）。
+
+### 日本語
+
+Direct3D 11 による屈折リキッドグラス効果とスプリングアニメーションを追加し、計算機のべき乗の優先順位を修正しました。
+
+- ハードウェア GPU 環境のリキッドグラス向けに、軽量なぼかしシェーダーを備えた Direct3D 11 屈折ガラスレンズを追加しました。非対応環境やハイコントラスト有効時は自動的にフォールバックします。
+- 「設定 > 一般」に「ライブガラス背景」スイッチ（`settings.ini` の `live_glass`、既定でオフ）を追加し、ウィンドウ背後の動きに合わせてリキッドグラスを更新できるようにしました。
+- 選択ハイライト、フィルターチップ、結果リスト、コンテキストメニュー、設定画面にスプリングアニメーションを追加し（Windows の視覚効果削減設定に対応）、設定画面の Direct3D デバイス共有で GPU メモリ使用量を抑えました。
+- 計算機の演算子優先順位を修正し、単項符号よりべき乗を先に評価するようにしました（`-2^2 = -4`、`(-2)^2 = 4`、`2^-2^2 = 0.0625`）。
+
+### Русский
+
+Добавлен эффект преломляющего «Жидкого стекла» на Direct3D 11, пружинные анимации интерфейса и исправлен приоритет возведения в степень в калькуляторе.
+
+- Для режима «Жидкое стекло» на аппаратных GPU добавлена преломляющая линза Direct3D 11 с лёгким шейдерным размытием и автоматическим откатом без аппаратного ускорения или при высокой контрастности.
+- В разделе Настройки > Общие появился переключатель «Живое стекло» (ключ `live_glass` в `settings.ini`, выключен по умолчанию), обновляющий фон «Жидкого стекла» вслед за содержимым за окном.
+- Добавлены пружинные анимации выделения, фильтров, списков, контекстных меню и окна настроек (с учётом отключения анимаций в Windows), а окно настроек переведено на общее устройство Direct3D для экономии видеопамяти.
+- Исправлен приоритет операторов в калькуляторе: возведение в степень выполняется раньше унарного знака с сохранением знака показателя и правой ассоциативности (`-2^2 = -4`, `(-2)^2 = 4`, `2^-2^2 = 0.0625`).
+
+### 한국어
+
+Direct3D 11 굴절 리퀴드 글래스 효과와 스프링 애니메이션을 추가하고 계산기의 거듭제곱 우선순위를 수정했습니다.
+
+- 하드웨어 GPU 환경의 리퀴드 글래스에 경량 블러 셰이더를 사용하는 Direct3D 11 굴절 유리 렌즈를 추가했으며, 미지원 환경이나 고대비 모드에서는 자동으로 기본 렌더링으로 전환됩니다.
+- 설정 > 일반에 실시간 유리 배경 스위치(`settings.ini`의 `live_glass`, 기본값 꺼짐)를 추가해 창 뒤의 움직이는 화면을 리퀴드 글래스에 반영할 수 있습니다.
+- 선택 하이라이트, 필터 칩, 결과 목록, 컨텍스트 메뉴 및 설정 창에 스프링 애니메이션을 적용했고(Windows 애니메이션 줄이기 설정 준수), 설정 창이 Direct3D 장치를 공유하도록 개선해 GPU 메모리 사용량을 줄였습니다.
+- 계산기에서 거듭제곱이 단항 부호보다 먼저 계산되도록 우선순위를 수정했습니다(`-2^2 = -4`, `(-2)^2 = 4`, `2^-2^2 = 0.0625`).
+
+### Español
+
+Se añadió un efecto de Cristal líquido con refracción por Direct3D 11, animaciones de resorte en la interfaz y una corrección de precedencia de potencias en la calculadora.
+
+- Se incorporó una lente de cristal refractivo en Direct3D 11 con desenfoque ligero por shader para Cristal líquido en GPU por hardware, con respaldo automático cuando no hay aceleración o con Alto contraste activado.
+- Se agregó el interruptor Cristal en vivo en Configuración > General (`live_glass` en `settings.ini`, desactivado por defecto) para que Cristal líquido siga el contenido en movimiento detrás de la ventana.
+- Se añadieron animaciones de resorte en el selector, filtros, listas, menús contextuales y Configuración (respetando la opción de reducir animaciones de Windows), compartiendo el dispositivo Direct3D para reducir el uso de memoria GPU.
+- Se corrigió la precedencia en la calculadora para evaluar las potencias antes de los signos unarios manteniendo exponentes con signo y asociatividad a la derecha (`-2^2 = -4`, `(-2)^2 = 4`, `2^-2^2 = 0.0625`).
+
+### Français
+
+Ajout d’un effet Verre liquide réfractif en Direct3D 11, d’animations à ressort dans l’interface et d’un correctif de priorité des puissances dans la calculatrice.
+
+- Ajout d’une lentille réfractive Direct3D 11 avec flou shader léger pour Verre liquide sur GPU matériel, avec repli automatique sans accélération matérielle ou en contraste élevé.
+- Ajout de l’interrupteur Verre en direct dans Paramètres > Général (`live_glass` dans `settings.ini`, désactivé par défaut) afin que Verre liquide suive le contenu animé derrière la fenêtre.
+- Ajout d’animations à ressort pour la sélection, les filtres, les listes, les menus contextuels et Paramètres (en respectant la réduction des animations de Windows), avec partage du périphérique Direct3D pour réduire la mémoire GPU.
+- Correction de la priorité des opérateurs dans la calculatrice afin d’évaluer les puissances avant les signes unaires tout en conservant les exposants signés et l’associativité à droite (`-2^2 = -4`, `(-2)^2 = 4`, `2^-2^2 = 0.0625`).
+
+### Deutsch
+
+Neuer Direct3D-11-Brechungseffekt für Flüssigglas, Federanimationen in der gesamten Oberfläche und korrigierte Potenzpriorität im Rechner.
+
+- Für Flüssigglas auf Hardware-GPUs wurde eine brechende Direct3D-11-Glaslinse mit leichtem Shader-Weichzeichner hinzugefügt, mit automatischem Fallback ohne Hardware-GPU oder bei hohem Kontrast.
+- Unter Einstellungen > Allgemein gibt es den optionalen Schalter Live-Glas (`live_glass` in `settings.ini`, standardmäßig aus), damit Flüssigglas bewegten Inhalten hinter dem Fenster folgt.
+- Federanimationen für Auswahlhervorhebung, Filter-Chips, Listen, Kontextmenüs und Einstellungen hinzugefügt (unter Beachtung reduzierter Windows-Animationen) sowie gemeinsames Direct3D-Gerät für geringeren GPU-Speicherbedarf.
+- Operatorpriorität im Rechner korrigiert, sodass Potenzen stärker binden als Vorzeichen bei gleichbleibender Rechtsassoziativität (`-2^2 = -4`, `(-2)^2 = 4`, `2^-2^2 = 0.0625`).
+
 ## v0.2.37
 
 ### Tiếng Việt

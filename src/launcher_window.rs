@@ -104,6 +104,7 @@ const WEB_DEBOUNCE_TIMER: usize = 6;
 const IDLE_TRIM_TIMER: usize = 7;
 const LIVE_RETRY_TIMER: usize = 8;
 const LIVE_INTERVAL: Duration = Duration::from_micros(16_667);
+const LIVE_MIN_INTERVAL: Duration = Duration::from_micros(14_500);
 const LIVE_RETRIES: u32 = 5;
 const WEB_DEBOUNCE_MS: u32 = 140;
 const IDLE_TRIM_MS: u32 = 15_000;
@@ -735,14 +736,14 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
     let handle = hwnd as usize;
     thread::spawn(move || {
         while live_woken.recv().is_ok() {
-            let mut last = Instant::now();
+            let mut last = Instant::now()
+                .checked_sub(LIVE_MIN_INTERVAL)
+                .unwrap_or_else(Instant::now);
             while live_running.load(Ordering::Acquire) {
                 if unsafe { DwmFlush() } < 0 {
                     thread::sleep(LIVE_INTERVAL);
-                }
-                let wait = LIVE_INTERVAL.saturating_sub(last.elapsed());
-                if !wait.is_zero() {
-                    thread::sleep(wait);
+                } else if last.elapsed() < LIVE_MIN_INTERVAL {
+                    continue;
                 }
                 last = Instant::now();
                 if !live_running.load(Ordering::Acquire) {

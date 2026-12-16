@@ -575,7 +575,7 @@ static VI: Strings = Strings {
     general_actions_note: "Hỏi trước khi khởi động lại, tắt máy, đăng xuất hoặc dọn sạch thùng rác.",
     general_confirm_actions: "Hỏi xác nhận trước khi thực hiện",
     general_live_glass: "Kính sống theo màn hình",
-    general_live_glass_note: "Chỉ cho Kính lỏng. Launcher bị ẩn khỏi ảnh chụp và chia sẻ màn hình, GPU chụp màn hình liên tục.",
+    general_live_glass_note: "Chỉ cho Kính lỏng. Gonavo bị ẩn khỏi ảnh chụp và chia sẻ màn hình, GPU chụp màn hình liên tục.",
     lang_auto: "Tự động",
     search_drives_title: "Ổ đĩa",
     search_drives_note: "Gonavo chỉ tìm tệp trên các ổ được bật.",
