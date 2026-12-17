@@ -23,7 +23,7 @@ use windows::core::{Interface, PCWSTR};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_SHIFT, VK_SPACE};
 use windows_sys::Win32::UI::Shell::{ILGetSize, SHGetIDListFromObject};
 
-pub const MAX_RESULTS: usize = 20;
+pub const MAX_RESULTS: usize = 30;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -479,6 +479,59 @@ fn folded_keyword_exact_or_prefix(folded_keywords: &str, needle: &str) -> bool {
         .any(|word| word == needle || (needle.len() >= 3 && word.starts_with(needle)))
 }
 
+fn is_user_home_folder(name: &str) -> bool {
+    name.eq_ignore_ascii_case("desktop")
+        || name.eq_ignore_ascii_case("documents")
+        || name.eq_ignore_ascii_case("downloads")
+        || name.eq_ignore_ascii_case("pictures")
+        || name.eq_ignore_ascii_case("videos")
+        || name.eq_ignore_ascii_case("music")
+        || name.eq_ignore_ascii_case("onedrive")
+}
+
+fn effective_path_depth(path: &Path) -> u16 {
+    let mut depth = 0u16;
+    let mut normal_index = 0usize;
+    let mut in_users = false;
+    let mut user_home_discount = false;
+    for component in path.components() {
+        if let std::path::Component::Normal(part) = component {
+            depth = depth.saturating_add(1);
+            match normal_index {
+                0 => in_users = part.eq_ignore_ascii_case("users"),
+                2 if in_users => {
+                    if let Some(text) = part.to_str() {
+                        user_home_discount = is_user_home_folder(text);
+                    }
+                }
+                _ => {}
+            }
+            normal_index += 1;
+        }
+    }
+    if user_home_discount {
+        depth.saturating_sub(2)
+    } else {
+        depth
+    }
+}
+
+struct RankedItem<'a> {
+    learned_tier: u8,
+    boost: u32,
+    primary_bucket: u8,
+    noise: u8,
+    quality: u8,
+    app_usage: u32,
+    fuzzy_rank: i32,
+    not_app: bool,
+    name: String,
+    depth: u16,
+    order: usize,
+    exact_full: bool,
+    item: &'a Candidate,
+}
+
 pub fn ranked<'a>(query: &str, items: impl IntoIterator<Item = &'a Candidate>) -> Vec<Candidate> {
     ranked_with(query, items, &Learned::default(), &Usage::default())
 }
@@ -500,9 +553,10 @@ pub fn ranked_with<'a>(
     let allow_fuzzy = is_single_word && tokens.len() == 1 && tokens[0].len() >= 2;
     let normalized_alnum = compact_alnum(&normalized);
     let learned_query = learned.prepare(query);
-    let mut matches: Vec<_> = items
+    let mut matches: Vec<RankedItem<'a>> = items
         .into_iter()
-        .filter_map(|item| {
+        .enumerate()
+        .filter_map(|(order, item)| {
             let name = fold(&item.name);
             if !parsed.extensions.is_empty()
                 && (item.kind == Kind::Application || !parsed.accepts(name.as_bytes()))
@@ -595,14 +649,17 @@ pub fn ranked_with<'a>(
             } else {
                 0
             };
-            let noise = match item.kind {
+            let (noise, depth) = match item.kind {
                 Kind::Application
                 | Kind::Action
                 | Kind::Web
                 | Kind::Bookmark
                 | Kind::Calc
-                | Kind::Dict => 0,
-                Kind::File | Kind::Directory => path_noise(Path::new(&item.target)),
+                | Kind::Dict => (0, 0),
+                Kind::File | Kind::Directory => {
+                    let path = Path::new(&item.target);
+                    (path_noise(path), effective_path_depth(path))
+                }
             };
             let learned_tier = if boost >= 100 {
                 0u8
@@ -618,89 +675,106 @@ pub fn ranked_with<'a>(
             } else {
                 2
             };
-            Some((
+            let exact_full = !normalized.is_empty() && name == normalized;
+            Some(RankedItem {
                 learned_tier,
-                std::cmp::Reverse(boost),
+                boost,
                 primary_bucket,
                 noise,
                 quality,
-                std::cmp::Reverse(app_usage),
+                app_usage,
                 fuzzy_rank,
-                item.kind != Kind::Application,
-                name.len(),
+                not_app: item.kind != Kind::Application,
                 name,
+                depth,
+                order,
+                exact_full,
                 item,
-            ))
+            })
         })
         .collect();
     matches.sort_by(|a, b| {
         (
-            &a.0,
-            &a.1,
-            &a.2,
-            &a.3,
-            &a.4,
-            &a.5,
-            &a.6,
-            &a.7,
-            &a.8,
-            &a.9,
-            &a.10.target,
+            a.learned_tier,
+            std::cmp::Reverse(a.boost),
+            a.primary_bucket,
+            a.noise,
+            a.quality,
+            std::cmp::Reverse(a.app_usage),
+            a.fuzzy_rank,
+            a.not_app,
+            a.name.len(),
+            a.name.as_str(),
+            a.depth,
+            a.order,
         )
             .cmp(&(
-                &b.0,
-                &b.1,
-                &b.2,
-                &b.3,
-                &b.4,
-                &b.5,
-                &b.6,
-                &b.7,
-                &b.8,
-                &b.9,
-                &b.10.target,
+                b.learned_tier,
+                std::cmp::Reverse(b.boost),
+                b.primary_bucket,
+                b.noise,
+                b.quality,
+                std::cmp::Reverse(b.app_usage),
+                b.fuzzy_rank,
+                b.not_app,
+                b.name.len(),
+                b.name.as_str(),
+                b.depth,
+                b.order,
             ))
     });
     let has_clean = matches
         .iter()
-        .any(|(learned_tier, _, _, noise, _, _, _, _, _, _, _)| *learned_tier < 2 || *noise < 2);
+        .any(|entry| entry.learned_tier < 2 || entry.noise < 2);
     let strong_non_fuzzy = matches
         .iter()
-        .filter(|(learned_tier, _, _, noise, quality, _, _, _, _, _, _)| {
-            *learned_tier < 2 || (*noise < 2 && *quality <= 4)
-        })
+        .filter(|entry| entry.learned_tier < 2 || (entry.noise < 2 && entry.quality <= 4))
         .count();
     let drop_weak_fuzzy = strong_non_fuzzy >= 2;
     let mut seen = HashSet::new();
     let mut name_counts: std::collections::HashMap<(Kind, String), usize> =
         std::collections::HashMap::new();
-    matches
-        .into_iter()
-        .filter(|(learned_tier, _, _, noise, quality, _, _, _, _, _, _)| {
-            if has_clean && *learned_tier == 2 && *noise >= 2 {
-                return false;
+    let mut primary = Vec::with_capacity(MAX_RESULTS);
+    let mut overflow = Vec::new();
+    for entry in matches {
+        if has_clean && entry.learned_tier == 2 && entry.noise >= 2 {
+            continue;
+        }
+        if drop_weak_fuzzy && entry.learned_tier == 2 && entry.quality >= 6 {
+            continue;
+        }
+        if !seen.insert(&entry.item.target) {
+            continue;
+        }
+        if matches!(entry.item.kind, Kind::File | Kind::Directory) {
+            let cap = if entry.learned_tier < 2 {
+                MAX_RESULTS
+            } else if entry.exact_full {
+                10
+            } else if entry.quality <= 1 {
+                5
+            } else {
+                2
+            };
+            let count = name_counts
+                .entry((entry.item.kind, entry.name))
+                .or_insert(0);
+            *count += 1;
+            if *count > cap {
+                overflow.push(entry.item);
+                continue;
             }
-            if drop_weak_fuzzy && *learned_tier == 2 && *quality >= 6 {
-                return false;
-            }
-            true
-        })
-        .filter_map(|(_, _, _, _, _, _, _, _, _, folded_name, item)| {
-            if !seen.insert(&item.target) {
-                return None;
-            }
-            if matches!(item.kind, Kind::File | Kind::Directory) {
-                let count = name_counts.entry((item.kind, folded_name)).or_insert(0);
-                if *count >= 2 {
-                    return None;
-                }
-                *count += 1;
-            }
-            Some(item)
-        })
-        .take(MAX_RESULTS)
-        .cloned()
-        .collect()
+        }
+        primary.push(entry.item);
+        if primary.len() == MAX_RESULTS {
+            break;
+        }
+    }
+    if primary.len() < MAX_RESULTS {
+        let remaining = MAX_RESULTS - primary.len();
+        primary.extend(overflow.into_iter().take(remaining));
+    }
+    primary.into_iter().cloned().collect()
 }
 
 #[cfg(test)]
@@ -920,5 +994,96 @@ mod tests {
         let file = from_path_kind(PathBuf::from(r"Z:\__no_such_root__\doc.pdf"), false).unwrap();
         assert_eq!(file.name, "doc.pdf");
         assert!(file.kind == Kind::File);
+    }
+
+    #[test]
+    fn ranks_shallow_and_user_folder_duplicates_first_without_dropping_matches() {
+        let setup_log = item(
+            "log.txt",
+            Kind::File,
+            r"D:\Setup\tportable-x64.6.1.4\Telegram\log.txt",
+        );
+        let downloads_log = item(
+            "log.txt",
+            Kind::File,
+            r"C:\Users\User\Downloads\Telegram Desktop\log.txt",
+        );
+        let root_log = item("log.txt", Kind::File, r"D:\log.txt");
+        let pf_log = item(
+            "Log.txt",
+            Kind::File,
+            r"C:\Program Files (x86)\Intel\MEWMIProv\Internal\Log.txt",
+        );
+        let crash_log = item(
+            "CrashLog.txt",
+            Kind::File,
+            r"D:\Mu\Client\Logs\CrashLog.txt",
+        );
+        let net_log = item(
+            "2026-12-16T19-32-04_netlog.txt",
+            Kind::File,
+            r"E:\Riot Games\GameLogs\2026-12-16T19-32-04_netlog.txt",
+        );
+        let r3d_log = item(
+            "2026-12-16T19-32-04_r3dlog.txt",
+            Kind::File,
+            r"E:\Riot Games\GameLogs\2026-12-16T19-32-04_r3dlog.txt",
+        );
+        let pool = [
+            &setup_log,
+            &downloads_log,
+            &root_log,
+            &pf_log,
+            &crash_log,
+            &net_log,
+            &r3d_log,
+        ];
+        for query in ["log.txt", "log.tx"] {
+            let results = ranked(query, pool);
+            let targets: Vec<_> = results
+                .iter()
+                .map(|c| c.target.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(targets[0], r"D:\log.txt");
+            assert_eq!(
+                targets[1],
+                r"C:\Users\User\Downloads\Telegram Desktop\log.txt"
+            );
+            assert_eq!(targets[2], r"D:\Setup\tportable-x64.6.1.4\Telegram\log.txt");
+            assert_eq!(targets.len(), pool.len());
+            assert!(
+                targets
+                    .iter()
+                    .any(|p| p == r"C:\Program Files (x86)\Intel\MEWMIProv\Internal\Log.txt")
+            );
+            assert!(
+                targets
+                    .iter()
+                    .any(|p| p == r"E:\Riot Games\GameLogs\2026-12-16T19-32-04_r3dlog.txt")
+            );
+        }
+    }
+
+    #[test]
+    fn soft_dedup_keeps_diversity_then_backfills_overflow() {
+        let mut pool = Vec::new();
+        for i in 0..15 {
+            pool.push(item(
+                "index.js",
+                Kind::File,
+                &format!(r"D:\Projects\p{i:02}\index.js"),
+            ));
+        }
+        pool.push(item(
+            "index.html",
+            Kind::File,
+            r"D:\Projects\web\index.html",
+        ));
+        pool.push(item("index.css", Kind::File, r"D:\Projects\web\index.css"));
+        let results = ranked("index", pool.iter());
+        assert_eq!(results.len(), 17);
+        let html_pos = results.iter().position(|c| c.name == "index.html").unwrap();
+        let css_pos = results.iter().position(|c| c.name == "index.css").unwrap();
+        assert!(html_pos < 8 && css_pos < 8);
     }
 }

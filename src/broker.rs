@@ -21,6 +21,7 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 
 const RESULT_LIMIT: usize = 20;
+const LAUNCHER_LIMIT: usize = 30;
 pub const CLI_MAX_LIMIT: usize = 1000;
 const DRIVE_LIMIT: usize = 26;
 const CONTENT_PREFIX: &str = "\x01content\t";
@@ -1054,7 +1055,7 @@ pub fn query_launcher(query: &str) -> io::Result<Vec<(PathBuf, bool)>> {
     }
     let req = CliQuery {
         query,
-        limit: RESULT_LIMIT,
+        limit: LAUNCHER_LIMIT,
         kind: EntryKind::Any,
         scope: None,
         exclude: &[],
@@ -1568,9 +1569,9 @@ impl LocalIndex {
             let prefix = format!("{}\\", drive.name());
             append_local_typed(
                 catalog,
-                &index.ranked_ids(catalog, query, RESULT_LIMIT * 2),
+                &index.ranked_ids(catalog, query, LAUNCHER_LIMIT * 2),
                 &prefix,
-                RESULT_LIMIT,
+                LAUNCHER_LIMIT,
                 &mut items,
             );
         }
@@ -1582,9 +1583,9 @@ impl LocalIndex {
                 let prefix = format!("{}\\", drive.name());
                 append_local_typed(
                     catalog,
-                    &index.fuzzy_ids(catalog, query, RESULT_LIMIT * 2),
+                    &index.fuzzy_ids(catalog, query, LAUNCHER_LIMIT * 2),
                     &prefix,
-                    RESULT_LIMIT,
+                    LAUNCHER_LIMIT,
                     &mut items,
                 );
             }

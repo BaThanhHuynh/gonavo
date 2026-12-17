@@ -1189,6 +1189,67 @@ impl Catalog {
         selected.into_iter().map(|(_, pos)| Slot(pos)).collect()
     }
 
+    #[inline]
+    fn effective_modified(&self, pos: usize) -> u32 {
+        if self.stale_meta_count > 0 && self.is_meta_stale(self.entries[pos].id) {
+            u32::MAX
+        } else {
+            self.modified[pos]
+        }
+    }
+
+    fn dir_depth(&self, mut parent: u64, cache: &mut FastU32Map) -> u8 {
+        if is_root(parent) {
+            return 0;
+        }
+        let mut chain = [0u32; 64];
+        let mut count = 0usize;
+        let mut base = 0u8;
+        let mut reached = false;
+        for _ in 0..4096 {
+            if is_root(parent) {
+                reached = true;
+                break;
+            }
+            let Some(next) = self.position(parent) else {
+                break;
+            };
+            let key = next as u32;
+            if let Some(&cached) = cache.get(&key) {
+                base = cached;
+                reached = true;
+                break;
+            }
+            let dir = &self.entries[next];
+            if !dir.directory {
+                break;
+            }
+            if count < chain.len() {
+                chain[count] = key;
+                count += 1;
+            } else {
+                base = base.saturating_add(1).min(254);
+            }
+            parent = dir.parent;
+        }
+        if !reached {
+            for &key in &chain[..count] {
+                cache.insert(key, u8::MAX);
+            }
+            return u8::MAX;
+        }
+        let mut acc = base;
+        for &key in chain[..count].iter().rev() {
+            if acc == u8::MAX {
+                cache.insert(key, u8::MAX);
+            } else {
+                acc = acc.saturating_add(1).min(254);
+                cache.insert(key, acc);
+            }
+        }
+        acc
+    }
+
     fn dir_noise(&self, mut parent: u64, cache: &mut FastU32Map) -> u8 {
         let mut chain = [(0u32, 0u8); 64];
         let mut depth = 0usize;
@@ -3145,7 +3206,7 @@ impl Drop for Solo {
     }
 }
 
-type RankKey = (u8, u8, u16, u32);
+type RankKey = (u8, u8, u16, u8, Reverse<u32>, u32);
 type FuzzyKey = (Reverse<i32>, u32);
 type Segment = (usize, usize, usize);
 
@@ -3157,6 +3218,7 @@ struct Ranker<'a> {
     filter: Filter,
     heap: BinaryHeap<RankKey>,
     cache: FastU32Map,
+    depth_cache: FastU32Map,
     scope_cache: FastU32Map,
 }
 
@@ -3170,6 +3232,7 @@ impl<'a> Ranker<'a> {
             filter,
             heap: BinaryHeap::with_capacity(limit + 1),
             cache: FastU32Map::default(),
+            depth_cache: FastU32Map::default(),
             scope_cache: FastU32Map::default(),
         }
     }
@@ -3194,7 +3257,7 @@ impl<'a> Ranker<'a> {
         let worst = (self.heap.len() == self.limit)
             .then(|| self.heap.peek().copied())
             .flatten();
-        if worst.is_some_and(|worst| (floor, tier, len, slot) > worst) {
+        if worst.is_some_and(|w| (floor, tier, len) > (w.0, w.1, w.2)) {
             return;
         }
         let Ok(folded) = std::str::from_utf8(name) else {
@@ -3204,12 +3267,22 @@ impl<'a> Ranker<'a> {
         let noise = if leaf == 2 || !catalog.stale {
             leaf.max(floor)
         } else {
-            if worst.is_some_and(|worst| (leaf, tier, len, slot) > worst) {
+            if worst.is_some_and(|w| (leaf, tier, len) > (w.0, w.1, w.2)) {
                 return;
             }
             leaf.max(catalog.dir_noise(entry.parent, &mut self.cache))
         };
-        self.offer((noise, tier, len, slot));
+        if worst.is_some_and(|w| (noise, tier, len) > (w.0, w.1, w.2)) {
+            return;
+        }
+        if worst.is_some_and(|w| (noise, tier, len) == (w.0, w.1, w.2) && w.3 == 0)
+            && !is_root(entry.parent)
+        {
+            return;
+        }
+        let depth = catalog.dir_depth(entry.parent, &mut self.depth_cache);
+        let modified = catalog.effective_modified(slot as usize);
+        self.offer((noise, tier, len, depth, Reverse(modified), slot));
     }
 
     fn offer(&mut self, key: RankKey) {
@@ -3228,7 +3301,7 @@ impl<'a> Ranker<'a> {
             && self
                 .heap
                 .peek()
-                .is_some_and(|&(noise, tier, _, _)| noise == 0 && tier < 3)
+                .is_some_and(|&(noise, tier, _, _, _, _)| noise == 0 && tier < 3)
     }
 
     fn scan(&mut self, finder: &Finder<'_>, (from, first, to): Segment) {
@@ -3254,7 +3327,7 @@ impl<'a> Ranker<'a> {
                     && self
                         .heap
                         .peek()
-                        .is_some_and(|&(noise, worst_tier, worst_len, _)| {
+                        .is_some_and(|&(noise, worst_tier, worst_len, _, _, _)| {
                             (0, min_tier, len) > (noise, worst_tier, worst_len)
                         });
                 if !skip {
@@ -3287,7 +3360,7 @@ impl<'a> Ranker<'a> {
     fn sweep(&mut self, pieces: &[(u8, Segment)], tier: u8, finder: Option<&Finder<'_>>) {
         for &(length, segment) in pieces {
             if self.heap.len() == self.limit
-                && let Some(&(noise, worst, longest, _)) = self.heap.peek()
+                && let Some(&(noise, worst, longest, _, _, _)) = self.heap.peek()
                 && (0, tier, u16::from(length)) > (noise, worst, longest)
             {
                 break;
@@ -3303,18 +3376,21 @@ impl<'a> Ranker<'a> {
         let catalog = self.catalog;
         let mut ranked = self.heap.into_vec();
         ranked.sort_unstable_by(|a, b| {
-            (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)).then_with(|| {
-                let left = &catalog.entries[a.3 as usize];
-                let right = &catalog.entries[b.3 as usize];
-                catalog
-                    .name(left)
-                    .cmp(catalog.name(right))
-                    .then(left.id.cmp(&right.id))
-            })
+            (a.0, a.1, a.2, a.3)
+                .cmp(&(b.0, b.1, b.2, b.3))
+                .then_with(|| {
+                    let left = &catalog.entries[a.5 as usize];
+                    let right = &catalog.entries[b.5 as usize];
+                    catalog
+                        .name(left)
+                        .cmp(catalog.name(right))
+                        .then_with(|| a.4.cmp(&b.4))
+                        .then(left.id.cmp(&right.id))
+                })
         });
         ranked
             .into_iter()
-            .map(|(_, _, _, slot)| Slot(slot))
+            .map(|(_, _, _, _, _, slot)| Slot(slot))
             .collect()
     }
 }
@@ -4044,6 +4120,7 @@ struct QueryRunner<'a> {
     rev_name_heap: BinaryHeap<RevNameKey>,
     meta_heap: BinaryHeap<MetaKey>,
     noise_cache: FastU32Map,
+    rank_depth_cache: FastU32Map,
     scope_cache: Option<BoolCache>,
     depth_cache: Option<DepthCache>,
     exclude_cache: Option<BoolCache>,
@@ -4111,6 +4188,7 @@ impl<'a> QueryRunner<'a> {
                 BinaryHeap::new()
             },
             noise_cache: FastU32Map::default(),
+            rank_depth_cache: FastU32Map::default(),
             scope_cache,
             depth_cache,
             exclude_cache,
@@ -4496,7 +4574,7 @@ impl<'a> QueryRunner<'a> {
         let worst = (self.name_heap.len() == self.limit)
             .then(|| self.name_heap.peek().copied())
             .flatten();
-        if worst.is_some_and(|worst| (floor, tier, len, slot) > worst) {
+        if worst.is_some_and(|w| (floor, tier, len) > (w.0, w.1, w.2)) {
             return;
         }
         if !self.passes_scope_and_exclude(pos) || self.has_matching_ancestor(parent) {
@@ -4509,12 +4587,22 @@ impl<'a> QueryRunner<'a> {
         let noise = if leaf == 2 || !self.catalog.stale {
             leaf.max(floor)
         } else {
-            if worst.is_some_and(|worst| (leaf, tier, len, slot) > worst) {
+            if worst.is_some_and(|w| (leaf, tier, len) > (w.0, w.1, w.2)) {
                 return;
             }
             leaf.max(self.catalog.dir_noise(parent, &mut self.noise_cache))
         };
-        let key = (noise, tier, len, slot);
+        if worst.is_some_and(|w| (noise, tier, len) > (w.0, w.1, w.2)) {
+            return;
+        }
+        if worst.is_some_and(|w| (noise, tier, len) == (w.0, w.1, w.2) && w.3 == 0)
+            && !is_root(parent)
+        {
+            return;
+        }
+        let depth = self.catalog.dir_depth(parent, &mut self.rank_depth_cache);
+        let modified = self.catalog.effective_modified(pos);
+        let key = (noise, tier, len, depth, Reverse(modified), slot);
         if self.name_heap.len() < self.limit {
             self.name_heap.push(key);
         } else if let Some(&worst) = self.name_heap.peek()
@@ -4855,18 +4943,21 @@ impl<'a> QueryRunner<'a> {
         }
         let mut ranked = self.name_heap.into_vec();
         ranked.sort_unstable_by(|a, b| {
-            (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)).then_with(|| {
-                let left = &catalog.entries[a.3 as usize];
-                let right = &catalog.entries[b.3 as usize];
-                catalog
-                    .name(left)
-                    .cmp(catalog.name(right))
-                    .then(left.id.cmp(&right.id))
-            })
+            (a.0, a.1, a.2, a.3)
+                .cmp(&(b.0, b.1, b.2, b.3))
+                .then_with(|| {
+                    let left = &catalog.entries[a.5 as usize];
+                    let right = &catalog.entries[b.5 as usize];
+                    catalog
+                        .name(left)
+                        .cmp(catalog.name(right))
+                        .then_with(|| a.4.cmp(&b.4))
+                        .then(left.id.cmp(&right.id))
+                })
         });
         ranked
             .into_iter()
-            .map(|(_, _, _, slot)| Slot(slot))
+            .map(|(_, _, _, _, _, slot)| Slot(slot))
             .collect()
     }
 }
@@ -6353,5 +6444,36 @@ mod tests {
             .filter_map(|slot| mixed.path("D:\\", slot))
             .collect();
         assert!(mixed_paths.contains(&PathBuf::from("D:\\Work\\old_note.txt")));
+    }
+
+    #[test]
+    fn ranked_ids_prefers_shallower_paths_and_newer_files_over_deep_older_duplicates() {
+        let mut catalog = Catalog::new(1, 0);
+        catalog.insert_link(record_meta(20, 5, true, "Games", 0, 100));
+        catalog.insert_link(record_meta(21, 20, true, "Old", 0, 100));
+        for i in 0..40u64 {
+            let sub = 100 + i;
+            catalog.insert_link(record_meta(sub, 21, true, &format!("s{i:02}"), 0, 100));
+            catalog.insert_link(record_meta(500 + i, sub, false, "log.txt", 64, 100));
+        }
+        catalog.insert_link(record_meta(22, 5, true, "OldDocs", 0, 100));
+        catalog.insert_link(record_meta(23, 5, true, "Docs", 0, 100));
+        catalog.insert_link(record_meta(24, 5, true, "Fresh", 0, 100));
+        catalog.insert_link(record_meta(900, 22, false, "log.txt", 64, 100));
+        catalog.insert_link(record_meta(901, 23, false, "log.txt", 64, 500));
+        catalog.insert_link(record_meta(902, 24, false, "log.txt", 64, 0));
+        catalog.mark_meta_stale(902);
+        catalog.insert_link(record_meta(903, 5, false, "log.txt", 64, 50));
+
+        let index = catalog.search_index();
+        let paths: Vec<PathBuf> = index
+            .ranked_ids(&catalog, "log.txt", 10)
+            .into_iter()
+            .filter_map(|slot| catalog.path("D:\\", slot))
+            .collect();
+        assert_eq!(paths[0], PathBuf::from(r"D:\log.txt"));
+        assert_eq!(paths[1], PathBuf::from(r"D:\Fresh\log.txt"));
+        assert_eq!(paths[2], PathBuf::from(r"D:\Docs\log.txt"));
+        assert_eq!(paths[3], PathBuf::from(r"D:\OldDocs\log.txt"));
     }
 }

@@ -2,6 +2,80 @@
 
 Each version starts with a short summary, followed by a list of changes, written in every interface language: Vietnamese, English, Simplified Chinese, Japanese, Russian, Korean, Spanish, French and German. Gonavo shows the section that matches its interface language in Settings > Updates, and the release workflow publishes the same section on GitHub Releases.
 
+## v0.2.52
+
+### Tiếng Việt
+
+Sửa lỗi bỏ sót tệp trùng tên và cải thiện thứ tự ưu tiên kết quả tìm kiếm theo độ sâu đường dẫn cùng thời gian sửa đổi gần nhất.
+
+- Bỏ giới hạn cắt cứng tối đa 2 tệp trùng tên trong trình khởi chạy: thay bằng gom mềm hai lượt (ưu tiên tới 10 bản trùng khi khớp chính xác tên tệp, 5 bản khi khớp tiền tố/phần gốc tên, và tự lấp đầy phần dư khi danh sách còn chỗ) cùng nâng trần kết quả lên 30 mục mỗi ổ và trên giao diện.
+- Ưu tiên tệp nằm ở đường dẫn nông hơn (như gốc ổ đĩa `D:\` và các thư mục người dùng `Desktop`, `Documents`, `Downloads`) và tệp mới sửa đổi hoặc mới tạo hơn ở cả chỉ mục dịch vụ lẫn trình khởi chạy, bỏ so sánh đường dẫn phân biệt hoa thường gây lệch thứ tự.
+- Thêm cờ `FILE_SHARE_DELETE` khi kiểm tra quyền truy cập tệp trong dịch vụ để tránh cản trở tiến trình khác đổi tên hoặc xoay vòng tệp nhật ký.
+
+### English
+
+Fixed missing duplicate-named files in launcher search and improved result ranking to prefer shallower paths and more recently modified files.
+
+- Replaced the hard two-copy cap per filename in the launcher with two-pass soft deduplication (allowing up to 10 copies for exact full-name matches, 5 for prefix/stem matches, and backfilling overflow whenever slots remain) and raised the per-drive and launcher result limits to 30.
+- Ranked shallower paths (such as drive roots like `D:\` and user folders like `Desktop`, `Documents`, `Downloads`) and more recently modified or newly created files ahead of deeper, older duplicates in both the service index and the launcher, removing case-sensitive path tie-breaking.
+- Added `FILE_SHARE_DELETE` to service visibility probes so checking access does not block other processes from renaming or rotating active files.
+
+### 简体中文
+
+修复启动器搜索中同名文件被漏掉的问题，并改进排序以优先显示更浅路径和最近修改的文件。
+
+- 移除启动器中同名文件最多显示 2 个的硬性限制，改为两阶段软去重（完全匹配文件名最多先显示 10 个，前缀或主文件名匹配最多 5 个，列表有空位时继续补足其余同名项），并将每盘与启动器结果上限提升至 30 条。
+- 在索引服务与启动器排序中优先展示更浅路径（如磁盘根目录 `D:\` 与用户目录 `Desktop`、`Documents`、`Downloads`）以及最近修改或新建的文件，移除区分大小写的路径排序偏差。
+- 在服务的访问检查中添加 `FILE_SHARE_DELETE`，避免影响其他进程重命名或轮转正在使用的文件。
+
+### 日本語
+
+ランチャー検索で同名ファイルが抜け落ちる不具合を修正し、浅いパスや最近更新されたファイルを優先して並べるように改善しました。
+
+- ランチャーの同名ファイル上限（2件固定）を廃止し、2段階のソフト重複調整（完全一致は最大10件、前方・語幹一致は最大5件を優先し、空き枠があれば残りも補完）へ変更するとともに、ドライブ別およびランチャーの表示上限を30件に引き上げました。
+- サービス索引とランチャーの双方で、浅いパス（ドライブ直下 `D:\` や `Desktop`・`Documents`・`Downloads` など）および更新・作成が新しいファイルを優先し、大文字小文字を区別するパス比較による順序ずれを解消しました。
+- サービスのアクセス確認に `FILE_SHARE_DELETE` を追加し、他プロセスによるファイル名変更やログローテーションを妨げないようにしました。
+
+### Русский
+
+Исправлен пропуск файлов с одинаковыми именами в поиске и улучшено ранжирование с приоритетом более коротких путей и недавно изменённых файлов.
+
+- Жёсткое ограничение в 2 файла с одинаковым именем заменено мягкой двухпроходной группировкой (до 10 совпадений при точном имени, до 5 при совпадении по префиксу или основе и дозаполнение оставшихся мест), а лимит результатов на диск и в лаунчере увеличен до 30.
+- В индексе службы и в лаунчере приоритет теперь отдаётся более неглубоким путям (корню диска `D:\` и папкам пользователя `Desktop`, `Documents`, `Downloads`) и более новым файлам, убрана регистрозависимая сортировка путей.
+- В проверки видимости службы добавлен флаг `FILE_SHARE_DELETE`, чтобы не мешать другим процессам переименовывать или ротировать открытые файлы.
+
+### 한국어
+
+런처 검색에서 같은 이름의 파일이 누락되는 문제를 수정하고, 경로가 얕고 최근에 수정된 파일이 먼저 나오도록 정렬을 개선했습니다.
+
+- 런처의 동일 파일명 2개 하드 제한을 2단계 소프트 중복 정리로 교체해(전체 이름 일치 최대 10개, 접두사/이름 일치 최대 5개 우선 표시 후 빈자리에 나머지 채움) 누락을 없애고 드라이브별 및 런처 결과 한도를 30개로 늘렸습니다.
+- 서비스 인덱스와 런처 모두에서 얕은 경로(`D:\` 루트와 `Desktop`, `Documents`, `Downloads` 등 사용자 폴더)와 최근 수정·생성된 파일을 우선 배치하고 대소문자 구분 경로 비교로 인한 순서 왜곡을 제거했습니다.
+- 서비스 접근 권한 확인에 `FILE_SHARE_DELETE`를 추가해 다른 프로세스의 파일 이름 변경이나 로그 회전을 방해하지 않도록 했습니다.
+
+### Español
+
+Se corrigió la omisión de archivos con el mismo nombre en la búsqueda y se mejoró la clasificación para priorizar rutas menos profundas y archivos modificados recientemente.
+
+- Se reemplazó el límite fijo de 2 copias por nombre en el lanzador por una deduplicación suave en dos pasadas (hasta 10 copias en coincidencias exactas de nombre completo, 5 en prefijo o raíz y relleno automático del espacio restante) y se elevó el límite a 30 resultados por unidad y en la lista.
+- Se priorizaron rutas más cercanas a la raíz (como `D:\` y carpetas de usuario `Desktop`, `Documents`, `Downloads`) y archivos más recientes tanto en el índice del servicio como en el lanzador, eliminando el desempate sensible a mayúsculas.
+- Se añadió `FILE_SHARE_DELETE` a las comprobaciones de visibilidad del servicio para no bloquear el renombrado o rotación de archivos por otros procesos.
+
+### Français
+
+Correction des fichiers homonymes manquants dans la recherche et amélioration du classement pour privilégier les chemins peu profonds et les fichiers récemment modifiés.
+
+- Remplacement de la limite stricte de 2 fichiers par nom dans le lanceur par une déduplication souple en deux passes (jusqu'à 10 résultats pour une correspondance exacte du nom complet, 5 pour un préfixe ou radical, puis remplissage des places restantes) et passage de la limite à 30 résultats par disque et dans la liste.
+- Priorité donnée aux chemins plus courts (racine de disque `D:\` et dossiers utilisateur `Desktop`, `Documents`, `Downloads`) ainsi qu'aux fichiers récents dans l'index du service et le lanceur, sans tri sensible à la casse.
+- Ajout de `FILE_SHARE_DELETE` lors des vérifications d'accès du service afin de ne pas bloquer le renommage ou la rotation de fichiers par d'autres processus.
+
+### Deutsch
+
+Behoben, dass gleichnamige Dateien in der Suche ausgelassen wurden, und die Rangfolge zugunsten flacherer Pfade und zuletzt geänderter Dateien verbessert.
+
+- Das feste Limit von 2 Treffern pro Dateiname wurde im Launcher durch eine zweistufige weiche Gruppierung ersetzt (bis zu 10 Treffer bei exaktem Dateinamen, 5 bei Präfix- oder Stamm-Treffern, danach Auffüllen freier Plätze) und das Ergebnislimit pro Laufwerk und im Launcher auf 30 erhöht.
+- Sowohl der Dienstindex als auch der Launcher bevorzugen nun flachere Pfade (etwa Laufwerksstamm `D:\` und Benutzerordner wie `Desktop`, `Documents`, `Downloads`) sowie neuer geänderte oder erstellte Dateien ohne groß-/kleinschreibungsabhängigen Pfadvergleich.
+- `FILE_SHARE_DELETE` bei Sichtbarkeitsprüfungen des Dienstes ergänzt, damit andere Prozesse Dateien ungehindert umbenennen oder rotieren können.
+
 ## v0.2.51
 
 ### Tiếng Việt
