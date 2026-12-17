@@ -73,6 +73,13 @@ irm https://raw.githubusercontent.com/qivarnq3g/gonavo/main/install.ps1 | iex
 
 Extract the zip anywhere and run `Gonavo.exe`. Settings and history stay in a `data` folder next to it, and nothing is written to `%APPDATA%`. Apps, actions, the calculator, the clipboard and web search work as a standard user. To search files without installing the service, right-click `Gonavo.exe` and choose Run as administrator.
 
+Or install the portable edition with [Scoop](https://scoop.sh) (persisting the `data` folder across updates):
+
+```powershell
+scoop bucket add gonavo https://github.com/qivarnq3g/gonavo
+scoop install gonavo/gonavo
+```
+
 ### Updates
 
 Gonavo checks GitHub Releases once a day, tells you when a new version is ready, and shows what changed in your language. Install the update from Settings > Updates or with the [`update` command](#command-line). Every download is checked against the release's `SHA256SUMS.txt` before it runs.
