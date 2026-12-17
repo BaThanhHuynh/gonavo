@@ -60,6 +60,7 @@ pub struct ContentQuery {
     pub needle: String,
     pub folded: String,
     pub extensions: Vec<String>,
+    pub scope: Option<String>,
 }
 
 pub fn is_content_query(raw: &str) -> bool {
@@ -70,7 +71,11 @@ fn strip_prefix(trimmed: &str) -> Option<&str> {
     let lower = trimmed.to_ascii_lowercase();
     for prefix in ["content:", "in:", "nd:", "text:"] {
         if lower.starts_with(prefix) {
-            return Some(trimmed[prefix.len()..].trim());
+            let rest = &trimmed[prefix.len()..];
+            if prefix == "in:" && crate::filters::is_path_like(rest) {
+                return None;
+            }
+            return Some(rest.trim());
         }
     }
     None
@@ -81,8 +86,13 @@ impl ContentQuery {
         let body = strip_prefix(raw.trim())?;
         let mut extensions = Vec::new();
         let mut terms = Vec::new();
-        for token in body.split_whitespace() {
-            if let Some(ext) = token.strip_prefix('.')
+        let mut scope = None;
+        let tokens = crate::filters::split_tokens(body);
+        for token in &tokens {
+            let token = token.as_str();
+            if let Some(path) = crate::filters::scope_token(token) {
+                scope = Some(path);
+            } else if let Some(ext) = token.strip_prefix('.')
                 && !ext.is_empty()
                 && ext.len() <= 10
                 && ext.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -101,6 +111,7 @@ impl ContentQuery {
             needle,
             folded,
             extensions,
+            scope,
         })
     }
 
@@ -458,6 +469,34 @@ fn match_file_with(
     find_snippet_with(&text, finder, folded_needle.len())
 }
 
+pub fn preview_text(path: &Path, max_bytes: usize) -> Option<String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mut file = File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    let text = if matches!(ext.as_str(), "docx" | "xlsx" | "pptx") {
+        if size > MAX_OFFICE_BYTES {
+            return None;
+        }
+        let mut buffer = Vec::new();
+        file.read_to_end(&mut buffer).ok()?;
+        extract_office_text(&buffer, &ext)?
+    } else {
+        let mut buffer = Vec::new();
+        file.take(max_bytes as u64).read_to_end(&mut buffer).ok()?;
+        if looks_binary(&buffer) {
+            return None;
+        }
+        decode_text(&buffer)
+    };
+    let text = text.replace("\r\n", "\n");
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
 fn looks_binary(bytes: &[u8]) -> bool {
     if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
         return false;
@@ -520,7 +559,15 @@ fn read_u32(data: &[u8], offset: usize) -> Option<u32> {
     ))
 }
 
-fn extract_office_text(zip: &[u8], ext: &str) -> Option<String> {
+struct ZipItem<'a> {
+    name: &'a str,
+    method: u16,
+    comp_size: usize,
+    uncomp_size: usize,
+    local_offset: usize,
+}
+
+fn zip_directory(zip: &[u8]) -> Option<Vec<ZipItem<'_>>> {
     let eocd_start = zip.len().saturating_sub(65_557);
     let mut eocd = None;
     for pos in (eocd_start..=zip.len().saturating_sub(22)).rev() {
@@ -538,8 +585,7 @@ fn extract_office_text(zip: &[u8], ext: &str) -> Option<String> {
     }
     let mut pos = cd_offset;
     let cd_end = cd_offset + cd_size;
-    let mut combined = String::new();
-    let mut total_xml = 0usize;
+    let mut items = Vec::with_capacity(total_entries.min(4096));
     for _ in 0..total_entries {
         if pos + 46 > cd_end || zip.get(pos..pos + 4) != Some(&[0x50, 0x4B, 0x01, 0x02]) {
             break;
@@ -558,31 +604,74 @@ fn extract_office_text(zip: &[u8], ext: &str) -> Option<String> {
         }
         let name = std::str::from_utf8(zip.get(pos + 46..name_end)?).unwrap_or("");
         pos = next;
-        if !is_office_xml_entry(ext, name)
-            || uncomp_size > MAX_XML_ENTRY_BYTES
-            || total_xml.saturating_add(uncomp_size) > MAX_OFFICE_DECOMPRESSED
+        items.push(ZipItem {
+            name,
+            method,
+            comp_size,
+            uncomp_size,
+            local_offset,
+        });
+    }
+    Some(items)
+}
+
+fn zip_data(zip: &[u8], item: &ZipItem<'_>, limit: usize) -> Option<Vec<u8>> {
+    if item.uncomp_size > limit {
+        return None;
+    }
+    let local_offset = item.local_offset;
+    if zip.get(local_offset..local_offset + 4) != Some(&[0x50, 0x4B, 0x03, 0x04]) {
+        return None;
+    }
+    let local_name_len = read_u16(zip, local_offset + 26)? as usize;
+    let local_extra_len = read_u16(zip, local_offset + 28)? as usize;
+    let data_start = local_offset + 30 + local_name_len + local_extra_len;
+    let data_end = data_start.checked_add(item.comp_size)?;
+    let raw = zip.get(data_start..data_end)?;
+    match item.method {
+        0 => Some(raw.to_vec()),
+        8 => {
+            let mut decoder = DeflateDecoder::new(raw).take(limit as u64 + 1);
+            let mut out = Vec::with_capacity(item.uncomp_size.min(limit));
+            if decoder.read_to_end(&mut out).is_err() || out.len() > limit {
+                return None;
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+pub fn zip_entry(zip: &[u8], name: &str, limit: usize) -> Option<Vec<u8>> {
+    let items = zip_directory(zip)?;
+    let item = items.iter().find(|item| item.name == name).or_else(|| {
+        items
+            .iter()
+            .find(|item| item.name.eq_ignore_ascii_case(name))
+    })?;
+    zip_data(zip, item, limit)
+}
+
+pub fn zip_names(zip: &[u8]) -> Vec<String> {
+    zip_directory(zip)
+        .unwrap_or_default()
+        .iter()
+        .map(|item| item.name.to_owned())
+        .collect()
+}
+
+fn extract_office_text(zip: &[u8], ext: &str) -> Option<String> {
+    let mut combined = String::new();
+    let mut total_xml = 0usize;
+    for item in zip_directory(zip)? {
+        if !is_office_xml_entry(ext, item.name)
+            || item.uncomp_size > MAX_XML_ENTRY_BYTES
+            || total_xml.saturating_add(item.uncomp_size) > MAX_OFFICE_DECOMPRESSED
         {
             continue;
         }
-        if zip.get(local_offset..local_offset + 4) != Some(&[0x50, 0x4B, 0x03, 0x04]) {
+        let Some(xml_bytes) = zip_data(zip, &item, MAX_XML_ENTRY_BYTES) else {
             continue;
-        }
-        let local_name_len = read_u16(zip, local_offset + 26)? as usize;
-        let local_extra_len = read_u16(zip, local_offset + 28)? as usize;
-        let data_start = local_offset + 30 + local_name_len + local_extra_len;
-        let data_end = data_start.checked_add(comp_size)?;
-        let raw = zip.get(data_start..data_end)?;
-        let xml_bytes = match method {
-            0 => raw.to_vec(),
-            8 => {
-                let mut decoder = DeflateDecoder::new(raw).take(MAX_XML_ENTRY_BYTES as u64 + 1);
-                let mut out = Vec::with_capacity(uncomp_size.min(MAX_XML_ENTRY_BYTES));
-                if decoder.read_to_end(&mut out).is_err() || out.len() > MAX_XML_ENTRY_BYTES {
-                    continue;
-                }
-                out
-            }
-            _ => continue,
         };
         total_xml += xml_bytes.len();
         let xml = String::from_utf8_lossy(&xml_bytes);
@@ -783,6 +872,18 @@ mod tests {
     use flate2::Compression;
     use flate2::write::DeflateEncoder;
     use std::io::Write;
+
+    #[test]
+    fn in_with_a_path_is_a_scope_not_a_content_search() {
+        assert!(!is_content_query(r"in:D:\Projects report"));
+        assert!(!is_content_query(r"in:~\Documents"));
+        assert!(is_content_query("in: budget"));
+        assert!(is_content_query("in:budget"));
+        let scoped = ContentQuery::parse(r#"in: budget .docx in:"D:\My Docs""#).unwrap();
+        assert_eq!(scoped.needle, "budget");
+        assert_eq!(scoped.extensions, ["docx"]);
+        assert_eq!(scoped.scope.as_deref(), Some(r"D:\My Docs"));
+    }
 
     fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut out = Vec::new();

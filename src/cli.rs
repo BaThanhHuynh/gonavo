@@ -614,7 +614,7 @@ pub fn parse_size(raw: &str) -> Result<u64, ArgError> {
         .ok_or_else(|| ArgError::BadSize(raw.to_owned()))
 }
 
-fn parse_time_bound(raw: &str, now_secs: u64, older: bool) -> Result<u32, ArgError> {
+pub fn parse_time_bound(raw: &str, now_secs: u64, older: bool) -> Result<u32, ArgError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(ArgError::BadTime(raw.to_owned()));

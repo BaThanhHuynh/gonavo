@@ -1049,11 +1049,8 @@ pub fn query(query: &str) -> io::Result<Vec<PathBuf>> {
     decode_paths(&response)
 }
 
-pub fn query_launcher(query: &str) -> io::Result<Vec<(PathBuf, bool)>> {
-    if !valid_query(query) {
-        return Err(invalid_request());
-    }
-    let req = CliQuery {
+pub fn launcher_query(query: &str) -> CliQuery<'_> {
+    CliQuery {
         query,
         limit: LAUNCHER_LIMIT,
         kind: EntryKind::Any,
@@ -1069,8 +1066,18 @@ pub fn query_launcher(query: &str) -> io::Result<Vec<(PathBuf, bool)>> {
         sort: SortBy::Name,
         reverse: false,
         want_meta: false,
-    };
-    Ok(query_cli(&req)?
+    }
+}
+
+pub fn query_launcher(query: &str) -> io::Result<Vec<(PathBuf, bool)>> {
+    if !valid_query(query) {
+        return Err(invalid_request());
+    }
+    query_launcher_with(&launcher_query(query))
+}
+
+pub fn query_launcher_with(req: &CliQuery<'_>) -> io::Result<Vec<(PathBuf, bool)>> {
+    Ok(query_cli(req)?
         .into_iter()
         .map(|hit| (hit.path, hit.folder))
         .collect())
@@ -1593,6 +1600,44 @@ impl LocalIndex {
         Ok(items)
     }
 
+    pub fn query_with(&mut self, req: &CliQuery<'_>) -> io::Result<Vec<(PathBuf, bool)>> {
+        let scope = request_scope(req)?;
+        let current = self.current_drives();
+        if current != self.mask || self.drives.is_empty() {
+            self.mask = current;
+            sync_drives(&mut self.drives, self.mask, false);
+        }
+        if self.drives.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "No accessible NTFS drives",
+            ));
+        }
+        let mut items = Vec::new();
+        for drive in self.drives.iter_mut() {
+            if scope
+                .as_ref()
+                .is_some_and(|(letter, _)| *letter != drive.letter)
+                || refresh(drive).is_err()
+            {
+                continue;
+            }
+            let Some((catalog, index)) = drive.state.as_ref() else {
+                continue;
+            };
+            let prefix = format!("{}\\", drive.name());
+            search_catalog(
+                catalog,
+                index,
+                req,
+                scope.as_ref().map(|(_, parts)| parts.as_slice()),
+                &prefix,
+                &mut items,
+            );
+        }
+        Ok(items)
+    }
+
     pub fn content_candidates(&mut self, extensions: &[String]) -> io::Result<Vec<PathBuf>> {
         let current = self.current_drives();
         if current != self.mask || self.drives.is_empty() {
@@ -1621,6 +1666,74 @@ impl LocalIndex {
         prioritize_content_paths(&mut paths);
         Ok(paths)
     }
+}
+
+pub(crate) fn request_scope<'a>(req: &CliQuery<'a>) -> io::Result<Option<(u8, Vec<&'a str>)>> {
+    match req.scope {
+        None => Ok(None),
+        Some(path) => path
+            .to_str()
+            .and_then(parse_scope)
+            .map(Some)
+            .ok_or_else(invalid_request),
+    }
+}
+
+pub(crate) fn search_catalog(
+    catalog: &Catalog,
+    index: &SearchIndex,
+    req: &CliQuery<'_>,
+    scope: Option<&[&str]>,
+    prefix: &str,
+    out: &mut Vec<(PathBuf, bool)>,
+) {
+    let under = match scope {
+        None => None,
+        Some(parts) => match index.directory_scope(catalog, parts) {
+            Scope::All => None,
+            Scope::Under(id) => Some(id),
+            Scope::Missing => return,
+        },
+    };
+    let filter = QueryFilter {
+        kind: req.kind,
+        under,
+        exclude: Vec::new(),
+        exact: req.exact,
+        no_nested: req.no_nested,
+        max_depth: req.max_depth,
+        min_size: req.min_size,
+        max_size: req.max_size,
+        modified_after: req.modified_after,
+        modified_before: req.modified_before,
+        sort: req.sort,
+        reverse: req.reverse,
+    };
+    let folder_sizes = (filter.kind != EntryKind::Files && filter.needs_size())
+        .then(|| catalog.folder_sizes(under, &filter.exclude));
+    let mut slots = index.query_filtered(
+        catalog,
+        req.query,
+        v2_candidate_budget(req.limit, filter.sort, under.is_some()),
+        &filter,
+        folder_sizes.as_ref(),
+    );
+    if slots.is_empty() && !req.query.trim().is_empty() {
+        slots =
+            index.fuzzy_ids_query_filtered(catalog, req.query, fuzzy_budget(req.limit), &filter);
+    }
+    append_local_typed(catalog, &slots, prefix, req.limit, out);
+}
+
+pub(crate) fn content_paths(
+    catalog: &Catalog,
+    extensions: &[String],
+    prefix: &str,
+    limit: usize,
+    out: &mut Vec<PathBuf>,
+) {
+    let slots = catalog.content_slots(extensions, limit);
+    append_local_paths_limit(catalog, &slots, prefix, limit, out);
 }
 
 fn append_local_typed(

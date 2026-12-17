@@ -739,7 +739,7 @@ impl Window {
         let factory: ID2D1Factory =
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }?;
         let lang = settings.resolved_language();
-        let mask = fixed_drives();
+        let mask = fixed_drives() | crate::walk::extra_drives();
         let drives = (0..26u8)
             .filter(|index| mask & (1 << index) != 0)
             .map(|index| {

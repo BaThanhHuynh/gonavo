@@ -1,10 +1,11 @@
 use crate::broker;
 use crate::calc;
-use crate::catalog::fold;
+use crate::catalog::{SortBy, fold};
 use crate::content;
 use crate::dialog::{self, DialogKind, FileDialog};
 use crate::dict;
 use crate::drag::{self, PendingDrag};
+use crate::filters;
 use crate::fuzzy;
 use crate::glass::{Scene, Shape};
 use crate::i18n::{
@@ -20,11 +21,13 @@ use crate::motion::{
     SETTLE, Spring, ease, out_expo, reduced_motion, stretch,
 };
 use crate::pipe::wide;
+use crate::preview;
 use crate::settings::{GlassStyle, Settings};
 use crate::settings_window;
 use crate::symbols::{self, Symbol};
 use crate::update::{self, Release};
 use crate::usage::{self, Learned, Usage};
+use crate::walk;
 use crate::web;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -86,7 +89,9 @@ use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock,
 use windows_sys::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
-use windows_sys::Win32::UI::Controls::{EM_GETSEL, EM_REPLACESEL, EM_SETLIMITTEXT, EM_SETSEL};
+use windows_sys::Win32::UI::Controls::{
+    EM_GETSEL, EM_REPLACESEL, EM_SETLIMITTEXT, EM_SETSEL, WM_MOUSELEAVE,
+};
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::Ime::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
@@ -174,6 +179,9 @@ const BUD: f32 = 26.0;
 const BUD_MELT: f32 = 48.0;
 const ARRIVE_ZOOM: f32 = 0.97;
 const RECENT_LIMIT: usize = 40;
+const EXTRA_CONTENT_LIMIT: usize = 1024;
+const EXTRA_IDLE_CHECK: Duration = Duration::from_secs(60);
+const EXTRA_IDLE: Duration = Duration::from_secs(600);
 const RECENT_TTL: Duration = Duration::from_secs(5);
 const APPS_TTL: Duration = Duration::from_secs(60);
 const BOOKMARKS_TTL: Duration = Duration::from_secs(60);
@@ -954,7 +962,18 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         }
         unsafe { PostMessageW(handle as HWND, WORK_DONE, 0, 0) };
         let mut local_index: Option<broker::LocalIndex> = None;
-        while let Ok(job) = work.recv() {
+        let mut extra = walk::ExtraDrives::new();
+        loop {
+            let job = match work.recv_timeout(EXTRA_IDLE_CHECK) {
+                Ok(job) => job,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if extra.trim_idle(EXTRA_IDLE) > 0 {
+                        broker::compact_heap();
+                    }
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
             let job = work.try_iter().last().unwrap_or(job);
             if job.recent {
                 if updates
@@ -971,7 +990,8 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
                 if !content_query.ready() {
                     Ok(Vec::new())
                 } else {
-                    let candidates = match broker::content_candidates(&content_query.extensions) {
+                    let mut candidates = match broker::content_candidates(&content_query.extensions)
+                    {
                         Ok(paths) if !paths.is_empty() => paths,
                         _ if crate::pipe::process_elevated().unwrap_or(false) => local_index
                             .get_or_insert_with(broker::LocalIndex::new)
@@ -981,6 +1001,15 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
                             }),
                         _ => content::fallback_user_files(&content_query.extensions),
                     };
+                    candidates.extend(
+                        extra.content_candidates(&content_query.extensions, EXTRA_CONTENT_LIMIT),
+                    );
+                    if let Some(raw) = content_query.scope.as_deref() {
+                        match resolve_scope(raw) {
+                            Some(scope) => candidates.retain(|path| within(path, &scope)),
+                            None => candidates.clear(),
+                        }
+                    }
                     Ok(content::search_paths(
                         &candidates,
                         &content_query,
@@ -988,6 +1017,8 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
                         job.generation,
                     ))
                 }
+            } else if let Some(filters) = filters::parse(&job.query) {
+                search_filtered(&filters, &mut local_index, &mut extra)
             } else {
                 let raw = match broker::query_launcher(&job.query) {
                     Ok(items) => Ok(items),
@@ -997,6 +1028,7 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
                         .or(Err(error)),
                     Err(error) => Err(error),
                 };
+                let raw = with_extra(raw, extra.search(&broker::launcher_query(&job.query)));
                 raw.map(|items| {
                     items
                         .into_iter()
@@ -1140,6 +1172,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
             }
         }
         WM_MOUSEMOVE => ui.hover(point(l)),
+        WM_MOUSELEAVE => preview::hide(),
         WM_SETCURSOR => {
             if (l & 0xffff) as u32 == HTCLIENT {
                 let cursor = if ui.settings_hover.get() {
@@ -2396,6 +2429,7 @@ impl Ui {
     }
 
     fn hide(&self) {
+        preview::hide();
         self.cancel_pending_drag();
         if matches!(self.presence.get(), Presence::Hidden | Presence::Closing(_)) {
             return;
@@ -2419,6 +2453,7 @@ impl Ui {
     }
 
     fn conceal_for_drag(&self) {
+        preview::hide();
         self.cancel_pending_drag();
         self.stop_animation();
         let hwnd = self.hwnd.get();
@@ -2448,6 +2483,7 @@ impl Ui {
     }
 
     fn hide_immediately(&self) {
+        preview::hide();
         self.cancel_pending_drag();
         self.stop_animation();
         self.presence.set(Presence::Hidden);
@@ -2612,6 +2648,7 @@ impl Ui {
             && !query.is_empty()
             && !content::is_content_query(query)
             && !dict::is_dict_query(query)
+            && !filters::has_filter(query)
             && crate::catalog::Query::parse(query).extensions.is_empty()
             && calc::evaluate(query).is_none()
             && direct_path_candidate(query).is_none()
@@ -2650,6 +2687,7 @@ impl Ui {
     }
 
     fn changed(&self) {
+        preview::hide();
         self.cancel_pending_drag();
         let start = Instant::now();
         self.sync_field();
@@ -2880,9 +2918,24 @@ impl Ui {
                         .into_iter()
                         .filter(|file| settings.searches(Path::new(&file.target)))
                         .collect();
+                    let filtered = (!content::is_content_query(&job.query))
+                        .then(|| filters::parse(&job.query))
+                        .flatten();
                     let found = if content::is_content_query(&job.query) {
                         drop(settings);
                         files
+                    } else if let Some(filtered) = &filtered {
+                        drop(settings);
+                        if filtered.terms.trim().is_empty() {
+                            files
+                        } else {
+                            launcher::ranked_with(
+                                &filtered.terms,
+                                files.iter(),
+                                &self.learned.borrow(),
+                                &self.usage.borrow(),
+                            )
+                        }
                     } else {
                         let apps = self.apps.borrow();
                         let actions = self.actions.borrow();
@@ -2928,7 +2981,9 @@ impl Ui {
                     };
                     let count = found.len();
                     self.found.replace(found);
-                    self.items_query.replace(job.query.clone());
+                    self.items_query.replace(
+                        filtered.map_or_else(|| job.query.clone(), |filtered| filtered.terms),
+                    );
                     self.unavailable.set(unavailable);
                     self.arrange(unavailable);
                     self.finish_search();
@@ -3804,6 +3859,7 @@ impl Ui {
         if message.message != WM_KEYDOWN || message.hwnd != self.edit.get() {
             return false;
         }
+        preview::hide();
         let key = message.wParam as u16;
         if matches!(key, VK_DOWN | VK_UP | VK_RETURN | VK_ESCAPE | VK_TAB)
             && composing(self.edit.get())
@@ -3896,6 +3952,7 @@ impl Ui {
     }
 
     fn open(&self, index: usize) {
+        preview::hide();
         match self.slot(index) {
             Some((Slot::Mode(mode), _)) => self.set_mode(mode),
             Some((Slot::Row(_) | Slot::Cell(_), _)) => {
@@ -4093,6 +4150,7 @@ impl Ui {
     }
 
     fn right_press(&self, position: (i32, i32)) {
+        preview::hide();
         if let Some(index) = self.row_at(position)
             && self.item_at(index).is_some()
         {
@@ -4292,10 +4350,60 @@ impl Ui {
         if self.settings_hover.replace(over_settings) != over_settings {
             self.animate();
         }
-        if let Some(index) = self.row_at(position) {
+        let row = self.row_at(position);
+        if let Some(index) = row {
             self.pointing.set(true);
             self.select(index);
         }
+        let mut track = TRACKMOUSEEVENT {
+            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE,
+            hwndTrack: self.hwnd.get(),
+            dwHoverTime: 0,
+        };
+        unsafe { TrackMouseEvent(&mut track) };
+        self.preview_hover(row);
+    }
+
+    fn preview_hover(&self, index: Option<usize>) {
+        let target = index.and_then(|index| {
+            let (slot, area) = self.slot(index)?;
+            if !matches!(slot, Slot::Row(_)) {
+                return None;
+            }
+            let item = self.item_at(index)?;
+            if item.kind != Kind::File {
+                return None;
+            }
+            Some((drag::draggable_path(&item)?, area))
+        });
+        let Some((path, area)) = target else {
+            preview::hide();
+            return;
+        };
+        let scale = self.scale();
+        let mut origin = POINT { x: 0, y: 0 };
+        unsafe { ClientToScreen(self.hwnd.get(), &mut origin) };
+        let x = |dip: f32| origin.x + ((dip + SHADOW_PAD) * scale).round() as i32;
+        let y = |dip: f32| origin.y + ((dip + SHADOW_PAD) * scale).round() as i32;
+        let top = self.list_top() + area.top - self.scroll_now.get();
+        let anchor = preview::Anchor {
+            row: RECT {
+                left: x(area.left),
+                top: y(top),
+                right: x(area.right),
+                bottom: y(top + area.bottom - area.top),
+            },
+            window: RECT {
+                left: x(0.0),
+                top: y(0.0),
+                right: x(WIDTH),
+                bottom: y(self.panel_bottom()),
+            },
+            dpi: self.dpi.get(),
+            dark: self.theme.get().dark,
+        };
+        preview::hover(self.hwnd.get(), Some(path), anchor);
     }
 
     fn click(&self, position: (i32, i32)) {
@@ -4402,6 +4510,7 @@ impl Ui {
     }
 
     fn wheel(&self, delta: i16) {
+        preview::hide();
         let limit = (self.content_height() - self.list_height()).max(0.0);
         if limit <= 0.0 {
             return;
@@ -6578,6 +6687,79 @@ fn direct_path_candidate(query: &str) -> Option<Candidate> {
         return None;
     }
     launcher::from_path(PathBuf::from(cleaned))
+}
+
+fn resolve_scope(raw: &str) -> Option<PathBuf> {
+    let expanded = expand_path_variables(raw).unwrap_or_else(|| raw.to_owned());
+    let mut text = expanded.replace('/', "\\");
+    if text.len() == 2 && text.ends_with(':') {
+        text.push('\\');
+    }
+    let path = PathBuf::from(text);
+    (path.is_absolute() && path.is_dir()).then_some(path)
+}
+
+fn within(path: &Path, scope: &Path) -> bool {
+    let path = path.to_string_lossy().to_lowercase();
+    let scope = scope.to_string_lossy().to_lowercase();
+    let scope = scope.trim_end_matches('\\');
+    path.strip_prefix(scope)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+}
+
+fn with_extra(
+    raw: io::Result<Vec<(PathBuf, bool)>>,
+    extra: Vec<(PathBuf, bool)>,
+) -> io::Result<Vec<(PathBuf, bool)>> {
+    match raw {
+        Ok(mut items) => {
+            items.extend(extra);
+            Ok(items)
+        }
+        Err(error) if extra.is_empty() => Err(error),
+        Err(_) => Ok(extra),
+    }
+}
+
+pub fn search_filtered(
+    filters: &filters::Filters,
+    local_index: &mut Option<broker::LocalIndex>,
+    extra: &mut walk::ExtraDrives,
+) -> io::Result<Vec<Candidate>> {
+    if !filters.is_searchable() {
+        return Ok(Vec::new());
+    }
+    let scope = match filters.scope.as_deref() {
+        None => None,
+        Some(raw) => match resolve_scope(raw) {
+            Some(path) => Some(path),
+            None => return Ok(Vec::new()),
+        },
+    };
+    let mut req = broker::launcher_query(&filters.terms);
+    req.kind = filters.kind;
+    req.scope = scope.as_deref();
+    req.min_size = filters.min_size;
+    req.max_size = filters.max_size;
+    req.modified_after = filters.modified_after;
+    req.modified_before = filters.modified_before;
+    if filters.terms.trim().is_empty() {
+        req.sort = SortBy::Modified;
+    }
+    let raw = match broker::query_launcher_with(&req) {
+        Ok(items) => Ok(items),
+        Err(error) if crate::pipe::process_elevated().unwrap_or(false) => local_index
+            .get_or_insert_with(broker::LocalIndex::new)
+            .query_with(&req)
+            .or(Err(error)),
+        Err(error) => Err(error),
+    };
+    with_extra(raw, extra.search(&req)).map(|items| {
+        items
+            .into_iter()
+            .filter_map(|(path, directory)| launcher::from_path_kind(path, directory))
+            .collect()
+    })
 }
 
 fn expand_path_variables(text: &str) -> Option<String> {

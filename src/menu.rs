@@ -258,7 +258,7 @@ fn system_color(index: SYS_COLOR_INDEX) -> D2D1_COLOR_F {
     )
 }
 
-fn system_high_contrast() -> bool {
+pub(crate) fn system_high_contrast() -> bool {
     let mut contrast = HIGHCONTRASTW {
         cbSize: size_of::<HIGHCONTRASTW>() as u32,
         ..Default::default()

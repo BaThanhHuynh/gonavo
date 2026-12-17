@@ -48,7 +48,7 @@ Press `Alt+Space` anywhere in Windows, type a few letters and press `Enter`. Gon
 
 ## Install
 
-Gonavo runs on 64-bit (x64) Windows 11 and Windows 10 version 1809 or later; development and testing happen on Windows 11. File search covers fixed drives formatted as NTFS.
+Gonavo runs on 64-bit (x64) Windows 11 and Windows 10 version 1809 or later; development and testing happen on Windows 11. File search covers fixed NTFS drives through the service, and USB drives, FAT32 and exFAT drives and mapped network drives through the search window.
 
 Download one edition from the [latest release](https://github.com/qivarnq3g/gonavo/releases/latest):
 
@@ -120,6 +120,10 @@ Restart, shut down, sign out and Empty Recycle Bin ask for confirmation by defau
 | `invoice`, `report .pdf`, `.docx .xlsx` | Files and folders. A dotted extension keeps only that type, and several extensions mean any of them |
 | `bao cao` | Names with or without Vietnamese accents, such as "Báo cáo" |
 | `in: quarterly budget` | Text inside documents, source code and Office files (`.docx`, `.xlsx`, `.pptx`). `content:`, `text:` and `nd:` work too |
+| `in:D:\Projects report`, `in:"D:\My Docs"`, `in:~\Downloads` | Files and folders inside that folder only. On its own, `in:<folder>` lists the most recently modified items there. Add it to a content search (`in: budget in:D:\Docs`) to read only that folder |
+| `folder:invoice`, `file: notes` | Only folders, or only files |
+| `size:>100mb`, `size:<1kb`, `size:>=1gb size:<2gb` | Files by size (`1KB=1024`) |
+| `modified:7d`, `modified:>30d`, `date:2026-01-05`, `modified:<2026-01-01` | Changed within the last 7 days, more than 30 days ago, on that day, or before that date |
 | `200 * 15%`, `sqrt(144)`, `2 ^ 10` | The calculated result. `Enter` copies it |
 | `2.5 gb to mb`, `37 c to f`, `10 km to mi` | A unit conversion |
 | `0xff`, `255 to hex`, `42 to bin` | A number base conversion |
@@ -136,6 +140,8 @@ Searching inside files reads them only when you ask, skips Windows, program and 
   <img src="assets/units.png" width="32%" alt="Gonavo converting 2.5 GB to 2560 MB">
   <img src="assets/web.png" width="32%" alt="Gonavo offering a YouTube search for lofi hip hop">
 </p>
+
+Rest the mouse on a file result for a moment to preview it beside Gonavo: images and videos show their thumbnail, PDFs their first page, Word and Markdown files a picture of their first page, Excel and CSV files their first sheet as a grid, PowerPoint files their first slide, and text or source code a page with line numbers. The preview grows out of the row with the same spring motion as the rest of Gonavo, morphs to the next file as you move down the list, and follows Windows' reduced-motion and high-contrast settings.
 
 Right-click a result, or press `Shift+F10`, for Open file location, Copy, Copy path, Run as administrator, Pin to Quick Access and Properties. Drag any file or folder result out of Gonavo to copy or attach it into File Explorer, a browser or a chat app; Gonavo hides automatically once the drag begins.
 
@@ -250,6 +256,7 @@ flowchart LR
 
 - The service scans the Master File Table of every fixed NTFS drive when it starts, then applies changes from the USN journal, so the index stays current without rescanning. A file with several hard links is listed under each of its names.
 - The search window and the `gonavo query` command run under your own account and send queries to the service over a named pipe. The service impersonates the caller and returns only the files that account is allowed to see.
+- Drives the service does not index (USB, FAT32, exFAT and mapped network drives) are read by the search window under your own account with four parallel folder readers, into the same kind of in-memory index, so search, filters and ranking behave the same.
 - Apps come from the Start menu and the Windows apps folder, so app search works even when the service is not running.
 - The interface is drawn with Direct2D and DirectWrite over a Windows.UI.Composition backdrop, with a Direct3D 11 refracting glass lens for Liquid Glass on hardware GPUs. Without backdrop blur or a hardware GPU, it falls back to Composition blur, plain translucent colors and software rendering (WARP). Release builds link the C runtime statically, so no runtime needs to be installed.
 
@@ -385,7 +392,7 @@ Another app already uses the shortcut; PowerToys Run, for example, uses `Alt+Spa
 ### A file does not show up
 
 - The installer edition finds files through the `Gonavo` service. Settings > Search shows whether it is running; if it is stopped, start Gonavo in the Services app.
-- Only fixed NTFS drives are indexed. Removable drives such as most USB flash drives, FAT32 and exFAT drives, and network shares are not. Check that the drive is enabled in Settings > Search.
+- USB drives, FAT32 and exFAT drives and mapped network drives are read by the search window itself, a few seconds after it first sees the drive, and refreshed every minute (every 5 minutes for network drives). Only the first 400,000 items of each such drive are searched. Network shares without a drive letter are not searched. Check that the drive is enabled in Settings > Search.
 - The portable edition searches files only while `Gonavo.exe` runs as administrator.
 - Files that your account is not allowed to see are left out on purpose.
 
