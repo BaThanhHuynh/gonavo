@@ -4,6 +4,9 @@ use crate::launcher::{Candidate, Kind};
 use crate::pipe::wide;
 use std::collections::HashSet;
 use std::ffi::{OsString, c_void};
+use std::fs;
+use std::io;
+use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Networking::WinHttp::{
     INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
@@ -14,7 +17,19 @@ use windows_sys::Win32::Networking::WinHttp::{
 
 pub const MAX_ITEMS: usize = 5;
 const MAX_BODY: usize = 64 * 1024;
+const MAX_SITES_BYTES: u64 = 64 * 1024;
+const MAX_CUSTOM_SITES: usize = 200;
 const SUGGEST_HOST: &str = "suggestqueries.google.com";
+const SITES_TEMPLATE: &str = "# Custom web search keywords for Gonavo (one per line):\r\n\
+# keyword = Site Name | https://example.com/search?q={query}\r\n\
+# Placeholders: {query}, {0}, or %s ({lang} for interface language)\r\n\
+#\r\n\
+# Examples (remove the leading # to enable):\r\n\
+# r = Reddit | https://www.reddit.com/search/?q={query}\r\n\
+# so = Stack Overflow | https://stackoverflow.com/search?q={query}\r\n\
+# npm = npm | https://www.npmjs.com/search?q={query}\r\n\
+# crates = crates.io | https://crates.io/search?q={query}\r\n\
+# per = Perplexity | https://www.perplexity.ai/search?q={query}\r\n";
 
 struct Handle(*mut c_void);
 
@@ -127,6 +142,109 @@ pub const SITE_SEARCHES: [SiteSearch; 4] = [
     },
 ];
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomSite {
+    pub keyword: String,
+    pub site: String,
+    pub url: String,
+}
+
+pub fn sites_path() -> Option<PathBuf> {
+    Some(crate::settings::path()?.parent()?.join("sites.ini"))
+}
+
+pub fn ensure_sites_file() -> io::Result<PathBuf> {
+    let path = sites_path().ok_or_else(|| io::Error::other("Missing settings directory"))?;
+    if !path.exists() {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&path, SITES_TEMPLATE)?;
+    }
+    Ok(path)
+}
+
+fn valid_keyword(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 24
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn valid_site_url(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    let Some(rest) = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    !host.is_empty()
+        && !host.starts_with('.')
+        && !raw.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+fn host_label(url: &str) -> String {
+    let without_scheme = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
+    let host = without_scheme.split('/').next().unwrap_or(without_scheme);
+    host.strip_prefix("www.").unwrap_or(host).to_owned()
+}
+
+pub fn parse_custom_sites(text: &str) -> Vec<CustomSite> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        let Some((left, right)) = line.split_once('=') else {
+            continue;
+        };
+        let keyword = left.trim().to_ascii_lowercase();
+        if !valid_keyword(&keyword) || !seen.insert(keyword.clone()) {
+            continue;
+        }
+        let (site, url) = match right.split_once('|') {
+            Some((name, target)) => (name.trim().to_owned(), target.trim().to_owned()),
+            None => {
+                let target = right.trim().to_owned();
+                (host_label(&target), target)
+            }
+        };
+        if !valid_site_url(&url) {
+            continue;
+        }
+        let site = if site.is_empty() {
+            host_label(&url)
+        } else {
+            site
+        };
+        out.push(CustomSite { keyword, site, url });
+        if out.len() >= MAX_CUSTOM_SITES {
+            break;
+        }
+    }
+    out
+}
+
+pub fn load_custom_sites() -> Vec<CustomSite> {
+    let Some(path) = sites_path() else {
+        return Vec::new();
+    };
+    let Ok(meta) = fs::metadata(&path) else {
+        return Vec::new();
+    };
+    if meta.len() > MAX_SITES_BYTES {
+        return Vec::new();
+    }
+    fs::read_to_string(&path)
+        .map(|text| parse_custom_sites(&text))
+        .unwrap_or_default()
+}
+
 pub fn site_search(query: &str) -> Option<(&'static SiteSearch, &str)> {
     let (word, rest) = query.trim_start().split_once(char::is_whitespace)?;
     let term = rest.trim();
@@ -139,15 +257,51 @@ pub fn site_search(query: &str) -> Option<(&'static SiteSearch, &str)> {
         .map(|site| (site, term))
 }
 
+pub fn site_search_with<'a>(
+    query: &'a str,
+    custom: &'a [CustomSite],
+) -> Option<(&'a str, &'a str, &'a str)> {
+    let (word, rest) = query.trim_start().split_once(char::is_whitespace)?;
+    let term = rest.trim();
+    if term.is_empty() {
+        return None;
+    }
+    if let Some(site) = custom
+        .iter()
+        .find(|site| site.keyword.eq_ignore_ascii_case(word))
+    {
+        return Some((site.site.as_str(), site.url.as_str(), term));
+    }
+    SITE_SEARCHES
+        .iter()
+        .find(|site| site.keyword.eq_ignore_ascii_case(word))
+        .map(|site| (site.site, site.url, term))
+}
+
 pub fn site_candidate(query: &str, lang: Language) -> Option<Candidate> {
-    let (site, term) = site_search(query)?;
+    site_candidate_with(query, lang, &[])
+}
+
+pub fn site_candidate_with(
+    query: &str,
+    lang: Language,
+    custom: &[CustomSite],
+) -> Option<Candidate> {
+    let (site_name, template, term) = site_search_with(query, custom)?;
     let wiki_language = lang.code().split('-').next().unwrap_or("en");
-    let url = site
-        .url
-        .replace("{lang}", wiki_language)
-        .replace("{0}", &encode_query(term));
+    let encoded = encode_query(term);
+    let url = if template.contains("{query}") || template.contains("{0}") || template.contains("%s")
+    {
+        template
+            .replace("{lang}", wiki_language)
+            .replace("{query}", &encoded)
+            .replace("{0}", &encoded)
+            .replace("%s", &encoded)
+    } else {
+        format!("{}{}", template.replace("{lang}", wiki_language), encoded)
+    };
     Some(Candidate {
-        name: format_site_search(lang, site.site, term),
+        name: format_site_search(lang, site_name, term),
         detail: strings(lang).web_search_detail.to_owned(),
         kind: Kind::Web,
         target: OsString::from(url),
@@ -546,5 +700,38 @@ mod tests {
         assert_eq!(direct_url("index.html"), None);
         assert_eq!(direct_url("https://"), None);
         assert_eq!(direct_url("www.example.com extra"), None);
+    }
+
+    #[test]
+    fn custom_site_keywords_parse_override_and_reject_unsafe_urls() {
+        let sites = parse_custom_sites(
+            "# comment\n\
+             r = Reddit | https://www.reddit.com/search/?q={query}\n\
+             so = https://stackoverflow.com/search?q=%s\n\
+             yt = Custom YT | https://yewtu.be/search?q={0}\n\
+             bad = Evil | javascript:alert(1)\n\
+             bad2 = Local | file:///C:/Windows\n\
+             r = Duplicate | https://example.com/?q={query}\n",
+        );
+        assert_eq!(sites.len(), 3);
+        let reddit = site_candidate_with("r rust lang", Language::En, &sites).unwrap();
+        assert_eq!(reddit.name, "Search Reddit “rust lang”");
+        assert_eq!(
+            reddit.target.to_string_lossy(),
+            "https://www.reddit.com/search/?q=rust%20lang"
+        );
+        let so = site_candidate_with("so lifetime", Language::En, &sites).unwrap();
+        assert_eq!(so.name, "Search stackoverflow.com “lifetime”");
+        assert_eq!(
+            so.target.to_string_lossy(),
+            "https://stackoverflow.com/search?q=lifetime"
+        );
+        let yt = site_candidate_with("yt lofi", Language::En, &sites).unwrap();
+        assert_eq!(
+            yt.target.to_string_lossy(),
+            "https://yewtu.be/search?q=lofi"
+        );
+        assert!(site_candidate_with("bad x", Language::En, &sites).is_none());
+        assert!(site_candidate_with("gh gonavo", Language::En, &sites).is_some());
     }
 }

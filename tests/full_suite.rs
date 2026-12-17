@@ -409,6 +409,11 @@ fn full_i18n_all_nine_languages_complete_and_non_empty() {
             dict_hint,
             dict_loading,
             dict_disabled,
+            general_glass_tint,
+            general_glass_clear,
+            general_glass_tinted,
+            search_custom_sites,
+            search_custom_sites_edit,
         } = *strings(lang);
         let fields = [
             placeholder,
@@ -550,6 +555,11 @@ fn full_i18n_all_nine_languages_complete_and_non_empty() {
             dict_hint,
             dict_loading,
             dict_disabled,
+            general_glass_tint,
+            general_glass_clear,
+            general_glass_tinted,
+            search_custom_sites,
+            search_custom_sites_edit,
         ];
         for field in fields {
             assert!(!field.trim().is_empty(), "empty field in {lang:?}");
@@ -615,6 +625,7 @@ fn full_menu_settings_and_update_helpers() {
                     language: lang_setting,
                     theme_mode: theme,
                     glass_style: style,
+                    glass_tint: 35,
                     live_glass: true,
                 };
                 let parsed = Settings::parse(&s.render());

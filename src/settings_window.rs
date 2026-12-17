@@ -76,7 +76,7 @@ const WHEEL_STEP: f32 = 48.0;
 const PAGE_UPDATES: usize = 2;
 const PAGE_ABOUT: usize = 3;
 const WIDTH: f32 = 700.0;
-const HEIGHT: f32 = 540.0;
+const HEIGHT: f32 = 592.0;
 const SIDE_W: f32 = 231.0;
 const SIDE_ROW: f32 = 32.0;
 const SIDE_TOP: f32 = 74.0;
@@ -119,6 +119,8 @@ enum Hit {
     Language,
     Theme,
     Appearance,
+    GlassTint,
+    OpenSites,
     UpdateAction,
     OpenReleases,
     OpenAuthor,
@@ -199,6 +201,7 @@ struct Fonts {
     paragraph: IDWriteTextFormat,
     note: IDWriteTextFormat,
     small: IDWriteTextFormat,
+    caption: IDWriteTextFormat,
     title: IDWriteTextFormat,
     hero: IDWriteTextFormat,
     centered: IDWriteTextFormat,
@@ -343,6 +346,7 @@ struct Window {
     notes_scroll: Cell<f32>,
     notes_max: Cell<f32>,
     notes_key: RefCell<String>,
+    slider_track: Cell<Option<(f32, f32)>>,
 }
 
 thread_local! {
@@ -696,6 +700,7 @@ impl Fonts {
             paragraph: make(&text, 13.0, regular, lead, true)?,
             note: make(&text, 12.0, regular, lead, true)?,
             small: make(&text, 11.0, regular, lead, true)?,
+            caption: make(&text, 11.0, regular, lead, false)?,
             title: make(&display, 15.0, DWRITE_FONT_WEIGHT_BOLD, lead, false)?,
             hero: make(&display, 22.0, DWRITE_FONT_WEIGHT_BOLD, center, false)?,
             centered: make(&text, 13.0, regular, center, false)?,
@@ -784,6 +789,7 @@ impl Window {
             notes_scroll: Cell::new(0.0),
             notes_max: Cell::new(0.0),
             notes_key: RefCell::new(String::new()),
+            slider_track: Cell::new(None),
         })
     }
 
@@ -1283,7 +1289,7 @@ impl Window {
             x0,
             x1,
             y,
-            &[ROW_H, ROW_H, ROW_H, ROW_H, live_h, ROW_H],
+            &[ROW_H, ROW_H, ROW_H, ROW_H, ROW_H, live_h, ROW_H],
         );
         let row = rect(x0, y, x1, y + ROW_H);
         let area = self.popup(painter, pal, row, &self.settings.hotkey, Hit::Hotkey);
@@ -1327,6 +1333,16 @@ impl Window {
             pal.text,
         );
         hits.push((Hit::Appearance, area));
+        y += ROW_H;
+        let row = rect(x0, y, x1, y + ROW_H);
+        let glass_enabled = self.settings.glass_style != settings::GlassStyle::Lite;
+        let slider_left = self.glass_slider(painter, pal, row, glass_enabled, hits);
+        painter.text(
+            text.general_glass_tint,
+            &self.fonts.body,
+            rect(x0 + 10.0, row.top, slider_left - 10.0, row.bottom),
+            if glass_enabled { pal.text } else { pal.text2 },
+        );
         y += ROW_H;
         let row = rect(x0, y, x1, y + ROW_H);
         let liquid = matches!(
@@ -1454,6 +1470,9 @@ impl Window {
             + drives_h
             + 18.0
             + self.heading_height(text.search_web_note, width)
+            + ICON_ROW_H * 2.0
+            + 18.0
+            + self.heading_height(text.search_dict_note, width)
             + ICON_ROW_H
             + 18.0
             + self.heading_height("", width)
@@ -1528,8 +1547,8 @@ impl Window {
             (x0, x1),
             y + 18.0,
         );
-        let bottom = self.group(painter, pal, x0, x1, y, &[ICON_ROW_H]);
-        let row = rect(x0, y, x1, bottom);
+        let bottom = self.group(painter, pal, x0, x1, y, &[ICON_ROW_H, ICON_ROW_H]);
+        let row = rect(x0, y, x1, y + ICON_ROW_H);
         let middle = (row.top + row.bottom) / 2.0;
         let saved = painter.zoom(row, self.press(Hit::Toggle(Switch::WebSuggestions)));
         painter.tile(
@@ -1552,6 +1571,38 @@ impl Window {
             self.settings.web_suggestions,
         );
         push_visible(hits, Hit::Toggle(Switch::WebSuggestions), area);
+        y += ICON_ROW_H;
+        let row = rect(x0, y, x1, bottom);
+        let middle = (row.top + row.bottom) / 2.0;
+        let edit_w = (self
+            .fonts
+            .width(text.search_custom_sites_edit, &self.fonts.value)
+            + 24.0)
+            .max(58.0);
+        let btn = rect(x1 - 12.0 - edit_w, middle - 13.0, x1 - 12.0, middle + 13.0);
+        let hovered = self.hover(Hit::OpenSites);
+        painter.tile(
+            rect(x0 + 10.0, middle - 11.0, x0 + 32.0, middle + 11.0),
+            Symbol::Bookmark,
+            0x32ADE6,
+        );
+        painter.text(
+            text.search_custom_sites,
+            &self.fonts.body,
+            rect(x0 + 42.0, row.top, btn.left - 12.0, row.bottom),
+            pal.text,
+        );
+        let saved = painter.zoom(btn, self.press(Hit::OpenSites));
+        painter.round(btn, 7.0, mix(pal.control, pal.control_hover, hovered));
+        painter.outline(btn, 7.0, pal.border, 1.0);
+        painter.text(
+            text.search_custom_sites_edit,
+            &self.fonts.centered,
+            btn,
+            pal.text,
+        );
+        painter.restore(&saved);
+        push_visible(hits, Hit::OpenSites, btn);
         y = bottom;
         y = self.heading(
             painter,
@@ -2332,6 +2383,152 @@ impl Window {
         pill
     }
 
+    fn glass_slider(
+        &self,
+        painter: &Painter,
+        pal: &Palette,
+        row: D2D_RECT_F,
+        enabled: bool,
+        hits: &mut Vec<(Hit, D2D_RECT_F)>,
+    ) -> f32 {
+        let text = strings(self.lang());
+        let middle = (row.top + row.bottom) / 2.0;
+        let pct_label = format!("{}%", self.settings.glass_tint.min(100));
+        let pct_w = 34.0;
+        let pct_right = row.right - 10.0;
+        let pct_left = pct_right - pct_w;
+        let right_w = self
+            .fonts
+            .width(text.general_glass_tinted, &self.fonts.small)
+            .ceil();
+        let left_w = self
+            .fonts
+            .width(text.general_glass_clear, &self.fonts.small)
+            .ceil();
+        let right_label_right = pct_left - 6.0;
+        let right_label_left = right_label_right - right_w;
+        let track_right = right_label_left - 8.0;
+        let track_w = 104.0;
+        let track_left = track_right - track_w;
+        let left_label_right = track_left - 8.0;
+        let left_label_left = left_label_right - left_w;
+
+        let caption_color = if enabled {
+            pal.text2
+        } else {
+            faded(pal.text2, 0.5)
+        };
+        painter.text(
+            text.general_glass_clear,
+            &self.fonts.caption,
+            rect(left_label_left, row.top, left_label_right + 2.0, row.bottom),
+            caption_color,
+        );
+        painter.text(
+            text.general_glass_tinted,
+            &self.fonts.caption,
+            rect(
+                right_label_left,
+                row.top,
+                right_label_right + 2.0,
+                row.bottom,
+            ),
+            caption_color,
+        );
+        painter.text(
+            &pct_label,
+            &self.fonts.value,
+            rect(pct_left, row.top, pct_right, row.bottom),
+            caption_color,
+        );
+
+        let frac = (self.settings.glass_tint.min(100) as f32) / 100.0;
+        let thumb_x = track_left + track_w * frac;
+        let track_rect = rect(track_left, middle - 2.0, track_right, middle + 2.0);
+        painter.round(
+            track_rect,
+            2.0,
+            if enabled {
+                pal.off
+            } else {
+                faded(pal.off, 0.5)
+            },
+        );
+        if enabled && frac > 0.0 {
+            painter.round(
+                rect(
+                    track_left,
+                    middle - 2.0,
+                    thumb_x.max(track_left + 4.0),
+                    middle + 2.0,
+                ),
+                2.0,
+                pal.accent,
+            );
+        }
+        let hovered = if enabled {
+            self.hover(Hit::GlassTint)
+        } else {
+            0.0
+        };
+        let dragging = enabled && self.held == Some(Hit::GlassTint);
+        let radius = 7.0 + hovered * 0.8 + if dragging { 0.6 } else { 0.0 };
+        painter.circle(thumb_x, middle + 1.0, radius, pal.knob_shadow);
+        painter.circle(
+            thumb_x,
+            middle,
+            radius,
+            if enabled {
+                white(1.0)
+            } else {
+                faded(white(1.0), 0.55)
+            },
+        );
+        if !self.dark && enabled {
+            painter.outline(
+                rect(
+                    thumb_x - radius,
+                    middle - radius,
+                    thumb_x + radius,
+                    middle + radius,
+                ),
+                radius,
+                pal.border,
+                1.0,
+            );
+        }
+
+        if enabled {
+            self.slider_track.set(Some((track_left, track_right)));
+            hits.push((
+                Hit::GlassTint,
+                rect(track_left - 10.0, row.top, track_right + 10.0, row.bottom),
+            ));
+        } else {
+            self.slider_track.set(None);
+        }
+        left_label_left
+    }
+
+    fn set_glass_tint_from_x(&mut self, x: i32) -> bool {
+        let Some((left, right)) = self.slider_track.get() else {
+            return false;
+        };
+        let scale = if self.hwnd.is_null() {
+            1.0
+        } else {
+            unsafe { GetDpiForWindow(self.hwnd) as f32 / 96.0 }
+        };
+        let x_dip = x as f32 / scale;
+        let frac = ((x_dip - left) / (right - left).max(1.0)).clamp(0.0, 1.0);
+        let next = (frac * 100.0).round() as u8;
+        if next != self.settings.glass_tint {
+            self.settings.glass_tint = next;
+            return true;
+        }
+        false
+    }
+
     fn hit(&self, x: i32, y: i32) -> Option<Hit> {
         let scale = unsafe { GetDpiForWindow(self.hwnd) } as f32 / 96.0;
         let (x, y) = (x as f32 / scale, y as f32 / scale);
@@ -2768,12 +2965,36 @@ fn click(hwnd: HWND, x: i32, y: i32) {
         Hit::Language => choose_language(hwnd),
         Hit::Theme => choose_theme(hwnd),
         Hit::Appearance => choose_appearance(hwnd),
+        Hit::GlassTint => {}
+        Hit::OpenSites => open_custom_sites(),
         Hit::UpdateAction => trigger_update_action(),
         Hit::OpenReleases => open_releases_page(),
         Hit::OpenAuthor => open_url(AUTHOR_URL),
         Hit::OpenFeedback => open_url(FEEDBACK_URL),
         Hit::OpenEmail => open_url(EMAIL_URL),
         Hit::CopyEmail => copy_email(hwnd),
+    }
+}
+
+fn open_custom_sites() {
+    use std::os::windows::ffi::OsStrExt;
+    let Ok(path) = crate::web::ensure_sites_file() else {
+        return;
+    };
+    let wide_path: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        ShellExecuteW(
+            null_mut(),
+            wide("open").as_ptr(),
+            wide_path.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        );
     }
 }
 
@@ -3236,6 +3457,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
                     unsafe { TrackMouseEvent(&mut track) };
                     window.tracking = true;
                 }
+                if window.held == Some(Hit::GlassTint) {
+                    if window.set_glass_tint_from_x(x) {
+                        window.invalidate();
+                    }
+                    return;
+                }
                 let next = window.hit(x, y);
                 if next != window.hovered {
                     window.hovered = next;
@@ -3275,7 +3502,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
             let y = ((l >> 16) & 0xffff) as i16 as i32;
             let pressed = with(|window| {
                 window.held = window.hit(x, y);
-                window.wake();
+                if window.held == Some(Hit::GlassTint) {
+                    window.set_glass_tint_from_x(x);
+                    window.invalidate();
+                } else {
+                    window.wake();
+                }
                 window.held.is_some()
             })
             .unwrap_or(false);
@@ -3295,15 +3527,25 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
         WM_LBUTTONUP => {
             let x = (l & 0xffff) as i16 as i32;
             let y = ((l >> 16) & 0xffff) as i16 as i32;
-            let pressed = with(|window| {
-                let held = window.held.take().is_some();
+            let released = with(|window| {
+                let held = window.held.take();
+                if held == Some(Hit::GlassTint) {
+                    window.set_glass_tint_from_x(x);
+                    window.invalidate();
+                    return (held, Some((window.settings.clone(), window.owner)));
+                }
                 window.wake();
-                held
-            })
-            .unwrap_or(false);
-            if pressed {
+                (held, None)
+            });
+            if let Some((Some(held), slider_commit)) = released {
                 unsafe { ReleaseCapture() };
-                click(hwnd, x, y);
+                if held == Hit::GlassTint {
+                    if let Some((settings, owner)) = slider_commit {
+                        let _ = commit(&settings, owner);
+                    }
+                } else {
+                    click(hwnd, x, y);
+                }
             }
             0
         }
@@ -3622,9 +3864,21 @@ mod tests {
                     let lang_hit = find(Hit::Language).unwrap();
                     let theme_hit = find(Hit::Theme).unwrap();
                     let style_hit = find(Hit::Appearance).unwrap();
+                    let tint_hit = find(Hit::GlassTint).unwrap();
                     let startup_hit = find(Hit::Toggle(Switch::Startup)).unwrap();
                     let confirm_hit = find(Hit::Toggle(Switch::ConfirmActions)).unwrap();
                     let live_hit = find(Hit::Toggle(Switch::LiveGlass)).unwrap();
+                    let clear_w = window
+                        .fonts
+                        .width(text.general_glass_clear, &window.fonts.small)
+                        .ceil();
+                    assert!(
+                        window
+                            .fonts
+                            .width(text.general_glass_tint, &window.fonts.body)
+                            <= tint_hit.left - clear_w - (x0 + 10.0) - 6.0,
+                        "general_glass_tint overflows in {lang:?}"
+                    );
                     assert!(
                         window
                             .fonts

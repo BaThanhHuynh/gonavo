@@ -108,7 +108,7 @@ Restart, shut down, sign out and Empty Recycle Bin ask for confirmation by defau
 | `0xff`, `255 to hex`, `42 to bin` | A number base conversion |
 | `https://...`, `www.example.com` | The website, ready to open |
 | `D:\Projects`, `%appdata%`, `~\Downloads` | The folder or file at that path |
-| `yt`, `maps`, `wiki` or `gh`, then your text | A search on YouTube, Google Maps, Wikipedia (in your interface language) or GitHub |
+| `yt`, `maps`, `wiki` or `gh`, then your text | A search on YouTube, Google Maps, Wikipedia (in your interface language) or GitHub, plus custom keywords configured in `sites.ini` |
 | `dict`, `td`, `tr`, `define`, `ev`, `ve`, `en` or `vi`, then your text | Built-in bidirectional dictionary and translation (English <-> Vietnamese and interface language), plus offline StarDict dictionaries placed in the `dictionaries` folder. `Enter` copies the result |
 | Part of a bookmark's title or address | Bookmarks from Microsoft Edge, Google Chrome, Cốc Cốc, Brave and Vivaldi, in every profile |
 
@@ -144,11 +144,11 @@ Right-click a result, or press `Shift+F10`, for Open file location, Copy, Copy p
 
 Open Settings with `Ctrl+,` or from the tray icon.
 
-- General: the shortcut that opens Gonavo, the interface language, the theme (Auto following Windows, Dark, or Light), the glass appearance, an optional live glass background switch for Liquid Glass (off by default), starting at Windows sign-in, and whether system actions ask for confirmation. The appearance can be Liquid Glass (the default, with both Light and Dark refracting glass), Standard Glass, or Lite, which turns blur off for longer battery life and low-end graphics.
-- Search: the drives to search, web search suggestions, built-in extensions (Dictionary & Translate), and the status of the indexing service.
+- General: the shortcut that opens Gonavo, the interface language, the theme (Auto following Windows, Dark, or Light), the glass appearance, a continuous Glass tint slider from Clear (0%) to Tinted (100%), an optional live glass background switch for Liquid Glass (off by default), starting at Windows sign-in, and whether system actions ask for confirmation. The appearance can be Liquid Glass (the default, with convex Snell optical refraction in both Light and Dark modes), Standard Glass, or Lite, which turns blur off for longer battery life and low-end graphics.
+- Search: the drives to search, web search suggestions, custom web keywords (`sites.ini`), built-in extensions (Dictionary & Translate), and the status of the indexing service.
 - Updates: automatic update checks, the newest release and its release notes.
 
-Settings are stored in `%APPDATA%\Gonavo`, or in the `data` folder of the portable edition; place offline StarDict dictionaries (`.ifo`, `.idx`, `.dict` or `.dict.dz`) in the `dictionaries` folder next to `settings.ini`. Gonavo also adapts to Windows high-contrast themes and to every display scale.
+Settings are stored in `%APPDATA%\Gonavo`, or in the `data` folder of the portable edition; custom web keywords live in `sites.ini` and offline StarDict dictionaries (`.ifo`, `.idx`, `.dict` or `.dict.dz`) go in the `dictionaries` folder next to `settings.ini`. Gonavo also adapts to Windows high-contrast themes and to every display scale.
 
 ## Privacy
 

@@ -2,6 +2,80 @@
 
 Each version starts with a short summary, followed by a list of changes, written in every interface language: Vietnamese, English, Simplified Chinese, Japanese, Russian, Korean, Spanish, French and German. Gonavo shows the section that matches its interface language in Settings > Updates, and the release workflow publishes the same section on GitHub Releases.
 
+## v0.2.51
+
+### Tiếng Việt
+
+Nâng cấp quang học Kính lỏng theo mô hình thấu kính lồi khúc xạ Snell thực tế, thêm thanh trượt tùy chỉnh độ trong/đục của kính (Trong đến Đục) trong Cài đặt > Chung, và hỗ trợ tự thêm từ khóa tìm kiếm web riêng trong `sites.ini`.
+
+- Nâng cấp shader `src/lens.hlsl` theo đường cong thấu kính lồi và định luật khúc xạ Snell với dải viền cong trong suốt, tán sắc nhẹ, ánh sáng phản chiếu hai góc đối diện sắc nét và loại bỏ nét viền xám đục ở chế độ Sáng.
+- Thêm thanh trượt "Độ đục kính" (`glass_tint` từ `0%` Trong suốt tới `100%` Đục rõ chữ, mặc định `45%`) trong Cài đặt > Chung cho cả Kính lỏng lẫn Kính mờ chuẩn, cập nhật trực tiếp ngay khi kéo.
+- Hỗ trợ tùy chỉnh từ khóa tìm web riêng trong tệp `sites.ini` cạnh `settings.ini` (mở nhanh bằng nút Chỉnh sửa trong Cài đặt > Tìm kiếm, hỗ trợ mẫu `{query}`, `{0}`, `%s`, tự loại bỏ đường dẫn không phải `http`/`https`), đồng thời sửa lỗi tính chiều cao cuộn trang Tìm kiếm.
+
+### English
+
+Upgraded Liquid Glass optics to a convex squircle Snell refraction shader, added a continuous Glass tint slider (Clear to Tinted) in Settings > General, and added custom web search keywords via `sites.ini`.
+
+- Rebuilt `src/lens.hlsl` around a convex bezel profile and Snell's law refraction with a clearer refractive outer meniscus, subtle chromatic dispersion, dual-diagonal specular rim highlights and cleaner Light mode edges without muddy grey outlines.
+- Added a "Glass tint" slider (`glass_tint` from `0%` Clear to `100%` Tinted, default `45%`) in Settings > General for both Liquid Glass and Standard Glass, letting users tune transparency versus readability live.
+- Added custom web search keywords stored in `sites.ini` next to `settings.ini` (opened from Settings > Search > Edit, supporting `{query}`, `{0}` and `%s` placeholders with `http`/`https` validation), and fixed Search page scroll height calculation.
+
+### 简体中文
+
+升级液态玻璃着色器为凸面超椭圆斯涅尔折射光学模型，在设置 > 常规中新增玻璃不透明度滑块（通透到磨砂），并支持通过 `sites.ini` 自定义网页搜索关键词。
+
+- 重写 `src/lens.hlsl` 凸面边缘折射与斯涅尔定律曲线，边缘透亮折射更真实，搭配对角双高光与柔和色散，去除浅色模式下的灰暗外框。
+- 在设置 > 常规中新增“玻璃不透明度”滑块（`0%` 通透至 `100%` 磨砂，默认 `45%`），同时支持液态玻璃与标准毛玻璃并实时生效。
+- 支持在 `settings.ini` 同级的 `sites.ini` 中自定义网页搜索关键词（可在设置 > 搜索中一键打开编辑，支持 `{query}`、`{0}`、`%s`），并修复搜索设置页滚动高度计算。
+
+### 日本語
+
+リキッドグラスを凸面スーパー楕円とスネルの法則に基づく屈折シェーダーへ刷新し、設定 > 一般にガラスの濃さスライダー（クリア〜濃いめ）を追加、さらに `sites.ini` によるカスタム Web 検索キーワードに対応しました。
+
+- `src/lens.hlsl` に凸面ベゼル曲線とスネル屈折、透明度の高い屈折リム、対角デュアルスペキュラハイライトを導入し、ライトモードの暗い輪郭を解消しました。
+- 設定 > 一般に「ガラスの濃さ」スライダー（`0%` クリア〜`100%` 濃いめ、既定 `45%`）を追加し、リキッドグラスと標準グラスの両方で透過度と視認性を自在に調整できます。
+- `settings.ini` と同じフォルダの `sites.ini` で独自の Web 検索キーワードを定義でき（設定 > 検索の「編集」から開けます、`{query}`・`{0}`・`%s` 対応）、検索設定ページのスクロール高さ計算も修正しました。
+
+### Русский
+
+Обновлена оптика «Жидкого стекла» на выпуклый шейдер с преломлением по закону Снелла, добавлен ползунок плотности стекла (Прозрачное - Плотное) в Настройках > Общие и поддержка пользовательских ключевых слов веб-поиска в `sites.ini`.
+
+- Переработан шейдер `src/lens.hlsl`: выпуклый профиль кромки, преломление по закону Снелла, прозрачная преломляющая кромка, двойные диагональные блики и чистый край в светлой теме без серой обводки.
+- В Настройки > Общие добавлен ползунок «Плотность стекла» (от `0%` до `100%`, по умолчанию `45%`) для «Жидкого стекла» и «Обычного стекла».
+- Добавлены пользовательские ключевые слова веб-поиска в `sites.ini` рядом с `settings.ini` (кнопка «Открыть» в Настройках > Поиск, поддержка `{query}`, `{0}`, `%s`), исправлен расчёт прокрутки страницы «Поиск».
+
+### 한국어
+
+리퀴드 글래스 셰이더를 볼록 곡면 스넬 굴절 광학 모델로 업그레이드하고, 설정 > 일반에 유리 농도 슬라이더(투명~진하게)와 `sites.ini` 기반 사용자 지정 웹 검색 키워드를 추가했습니다.
+
+- `src/lens.hlsl`을 볼록 베젤 곡선과 스넬 법칙 굴절, 맑은 외곽 굴절 림, 대각선 이중 반사광으로 개선하고 라이트 모드의 탁한 회색 테두리를 제거했습니다.
+- 설정 > 일반에 "유리 농도" 슬라이더(`0%` 투명 ~ `100%` 진하게, 기본값 `45%`)를 추가해 리퀴드 글래스와 기본 글래스 모두에서 투명도와 가독성을 조절할 수 있습니다.
+- `settings.ini` 옆 `sites.ini`로 사용자 지정 웹 키워드(설정 > 검색 > 편집, `{query}`/`{0}`/`%s` 지원)를 추가하고 검색 설정 페이지 스크롤 높이 계산을 수정했습니다.
+
+### Español
+
+Se actualizó la óptica de Cristal líquido a un sombreador convexo con refracción de Snell, se añadió un deslizador continuo de tinte del cristal (Claro a Opaco) en Configuración > General y palabras clave web personalizadas mediante `sites.ini`.
+
+- Se renovó `src/lens.hlsl` con perfil convexo, ley de Snell, borde exterior refractante más nítido, reflejos especulares diagonales dobles y contorno limpio en modo Claro sin bordes grises.
+- Se añadió el deslizador «Tinte del cristal» (`0%` Claro a `100%` Opaco, predeterminado `45%`) en Configuración > General para Cristal líquido y Cristal estándar.
+- Se añadieron palabras clave web personalizadas en `sites.ini` junto a `settings.ini` (botón Editar en Configuración > Búsqueda, compatible con `{query}`, `{0}` y `%s`) y se corrigió la altura de desplazamiento en la página de Búsqueda.
+
+### Français
+
+L’optique de Verre liquide passe à une réfraction de Snell sur profil convexe, avec un curseur continu de teinte du verre (Clair à Teinté) dans Paramètres > Général et des mots-clés de recherche web personnalisés via `sites.ini`.
+
+- Refonte de `src/lens.hlsl` avec profil de bord convexe, réfraction de Snell, bordure réfringente claire, reflets spéculaires diagonaux et contour propre en mode Clair sans liseré gris terne.
+- Ajout du curseur « Teinte du verre » (`0%` Clair à `100%` Teinté, par défaut `45%`) dans Paramètres > Général pour Verre liquide et Verre standard.
+- Ajout des mots-clés web personnalisés dans `sites.ini` à côté de `settings.ini` (bouton Modifier dans Paramètres > Recherche, formats `{query}`, `{0}` et `%s`) et correction de la hauteur de défilement de la page Recherche.
+
+### Deutsch
+
+Die Flüssigglas-Optik wurde auf einen konvexen Snell-Brechungs-Shader aktualisiert, ein stufenloser Schieberegler für die Glastönung (Klar bis Getönt) unter Einstellungen > Allgemein ergänzt und eigene Web-Suchkürzel über `sites.ini` hinzugefügt.
+
+- `src/lens.hlsl` nutzt nun ein konvexes Kantenprofil mit Snell-Brechung, klarer lichtbrechender Kante, doppelten diagonalen Glanzlichtern und sauberem Rand im hellen Modus ohne graue Kontur.
+- Neuer Schieberegler „Glastönung“ (`0%` Klar bis `100%` Getönt, Standard `45%`) unter Einstellungen > Allgemein für Flüssigglas und Standard-Glas.
+- Eigene Web-Suchkürzel in `sites.ini` neben `settings.ini` (über Einstellungen > Suche > Öffnen, unterstützt `{query}`, `{0}` und `%s`) sowie korrigierte Scrollhöhe der Suchseite.
+
 ## v0.2.50
 
 ### Tiếng Việt

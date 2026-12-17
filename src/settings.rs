@@ -10,6 +10,7 @@ use windows_sys::Win32::System::Registry::{
 };
 
 pub const DEFAULT_HOTKEY: &str = "Alt+Space";
+pub const DEFAULT_GLASS_TINT: u8 = 45;
 pub const HOTKEYS: [&str; 5] = [
     "Alt+Space",
     "Ctrl+Space",
@@ -120,6 +121,7 @@ pub struct Settings {
     pub language: LanguageSetting,
     pub theme_mode: ThemeMode,
     pub glass_style: GlassStyle,
+    pub glass_tint: u8,
     pub live_glass: bool,
 }
 
@@ -135,6 +137,7 @@ impl Default for Settings {
             language: LanguageSetting::Auto,
             theme_mode: ThemeMode::Auto,
             glass_style: GlassStyle::Liquid,
+            glass_tint: DEFAULT_GLASS_TINT,
             live_glass: false,
         }
     }
@@ -189,6 +192,11 @@ impl Settings {
                 "glass_style" => {
                     settings.glass_style = GlassStyle::parse(value);
                 }
+                "glass_tint" => {
+                    if let Ok(parsed) = value.parse::<u8>() {
+                        settings.glass_tint = parsed.min(100);
+                    }
+                }
                 "live_glass" => {
                     settings.live_glass = value == "1" || value.eq_ignore_ascii_case("true");
                 }
@@ -217,7 +225,7 @@ impl Settings {
 
     pub fn render(&self) -> String {
         format!(
-            "hotkey={}\nexcluded={}\nweb_suggestions={}\ndictionary={}\nupdate_check={}\nconfirm_actions={}\nlanguage={}\ntheme={}\nglass_style={}\nlive_glass={}\n",
+            "hotkey={}\nexcluded={}\nweb_suggestions={}\ndictionary={}\nupdate_check={}\nconfirm_actions={}\nlanguage={}\ntheme={}\nglass_style={}\nglass_tint={}\nlive_glass={}\n",
             self.hotkey,
             self.excluded,
             if self.web_suggestions { 1 } else { 0 },
@@ -227,6 +235,7 @@ impl Settings {
             self.language.code(),
             self.theme_mode.code(),
             self.glass_style.code(),
+            self.glass_tint.min(100),
             if self.live_glass { 1 } else { 0 }
         )
     }
@@ -383,9 +392,16 @@ mod tests {
             language: LanguageSetting::Fixed(Language::Ja),
             theme_mode: ThemeMode::Dark,
             glass_style: GlassStyle::Liquid,
+            glass_tint: 25,
             live_glass: true,
         };
         assert_eq!(Settings::parse(&settings.render()), settings);
+        assert_eq!(Settings::parse("glass_tint=0\n").glass_tint, 0);
+        assert_eq!(Settings::parse("glass_tint=255\n").glass_tint, 100);
+        assert_eq!(
+            Settings::parse("glass_tint=bad\n").glass_tint,
+            DEFAULT_GLASS_TINT
+        );
         assert!(!Settings::parse("live_glass=0\n").live_glass);
         assert_eq!(Settings::parse("hotkey=Space\n").hotkey, "Alt+Space");
         let parsed = Settings::parse(

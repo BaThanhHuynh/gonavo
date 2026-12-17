@@ -133,18 +133,33 @@ float4 ps_main(float4 position : SV_Position) : SV_Target
     float2 dir = grad / max(length(grad), 1e-4);
 
     float band = max(m.form.w, 1.0);
-    float edge = 1.0 - smoothstep(0.0, band, depth);
-    float slope = edge * edge;
+    float t = saturate(depth / band);
+    float edge = 1.0 - t;
+    float u = edge;
+    float u2 = u * u;
+    float u3 = u2 * u;
+    float u4 = u2 * u2;
+    float h = pow(max(1.0 - u4, 1e-4), 0.25);
+    float dh = u3 / max(h * h * h, 0.14);
+    float inv_n = rsqrt(1.0 + dh * dh);
+    float sin_i = dh * inv_n;
+    float cos_i = inv_n;
+    float sin_t = sin_i / 1.52;
+    float cos_t = sqrt(max(1.0 - sin_t * sin_t, 1e-4));
+    float sin_d = max(sin_i * cos_t - cos_i * sin_t, 0.0);
+    float cos_d = max(cos_i * cos_t + sin_i * sin_t, 0.2);
+    float refract_curve = saturate((sin_d / cos_d) * 1.15);
+    float rim_clear = smoothstep(0.25, 0.92, edge);
 
     float2 centre = centre_of(w);
     float2 local = p - centre;
     float2 magnified = local / (m.optic.z * (1.0 - edge) + 1.0);
-    float2 bend = -dir * m.optic.x * slope;
+    float2 bend = -dir * m.optic.x * refract_curve;
     float2 at = centre + magnified;
     float split = optics.x;
-    float frost = m.optic.y * lerp(1.0, 0.42, slope);
+    float frost = m.optic.y * lerp(1.0, 0.16, rim_clear);
     float3 glass;
-    [branch] if (split > 0.0 && slope > 0.002)
+    [branch] if (split > 0.0 && refract_curve > 0.01)
     {
         glass = float3(backdrop(at + bend * (1.0 + split), frost).r,
                        backdrop(at + bend, frost).g,
@@ -156,16 +171,17 @@ float4 ps_main(float4 position : SV_Position) : SV_Target
     }
 
     float luma = dot(glass, float3(0.2126, 0.7152, 0.0722));
-    glass = max(lerp(luma.xxx, glass, optics.y), 0.0);
+    float sat = lerp(optics.y, min(optics.y + 0.35, 1.95), rim_clear * 0.85);
+    glass = max(lerp(luma.xxx, glass, sat), 0.0);
 
-    float tint_a = m.tint.a * lerp(1.0, 0.55, slope);
+    float tint_a = m.tint.a * lerp(1.0, 0.28, rim_clear);
     if (dark)
     {
-        glass *= 1.0 - tint_a * 0.55;
+        glass *= 1.0 - tint_a * 0.46;
     }
     glass = lerp(glass, m.tint.rgb, tint_a);
 
-    float2 to_light = normalize(float2(-0.55, -0.83));
+    float2 to_light = normalize(float2(-0.60, -0.80));
     if (light.z > 0.5)
     {
         float2 towards = light.xy - centre;
@@ -183,23 +199,26 @@ float4 ps_main(float4 position : SV_Position) : SV_Target
     {
         float rim_width = optics.w * unit;
         float line_ = 1.0 - smoothstep(0.0, rim_width, depth);
-        float hair = 1.0 - smoothstep(0.0, (dark ? 0.65 : 1.0) * unit, depth);
-        float rim_light = line_ * (0.10 + 0.62 * (lit * sqrt(lit)) + 0.30 * (back * back)) * rim;
-        glass = lerp(glass, white, saturate(rim_light) * (dark ? 0.85 : 1.0));
+        float glow_band = 1.0 - smoothstep(0.0, rim_width * 2.8, depth);
+        float primary = lit * sqrt(lit);
+        float opposite = back * back * sqrt(back);
+        float rim_light = line_ * (0.16 + 0.74 * primary + 0.48 * opposite) * rim;
+        float soft_sheen = glow_band * (0.04 + 0.14 * primary + 0.09 * opposite) * rim;
+        glass = lerp(glass, white, saturate(rim_light) * (dark ? 0.88 : 0.96));
+        glass += white * soft_sheen * (dark ? 0.55 : 0.75);
 
-        float fresnel = (edge * edge * edge) * (0.05 + 0.10 * lit) * rim;
-        glass += fresnel * (dark ? 0.7 : 1.0);
+        float fresnel = (edge * edge * edge) * (0.06 + 0.11 * lit) * rim;
+        glass += fresnel * (dark ? 0.65 : 0.90);
 
-        glass *= 1.0 - (edge * edge * sqrt(edge)) * back * (dark ? 0.22 : 0.15) * rim;
-
-        float outline = hair * rim * (dark ? (0.38 * (1.0 - lit)) : (0.34 + 0.38 * (1.0 - lit)));
-        glass = lerp(glass, dark ? float3(0.0, 0.0, 0.0) : float3(0.24, 0.28, 0.36), saturate(outline) * 0.55);
+        float hair = 1.0 - smoothstep(0.0, 0.85 * unit, depth);
+        float subtle_edge = hair * (dark ? 0.24 : 0.12) * (1.0 - 0.55 * lit);
+        glass = lerp(glass, dark ? float3(0.0, 0.0, 0.0) : float3(0.20, 0.24, 0.32), subtle_edge);
     }
 
     float2 half_size = half_of(w);
     float from_top = saturate((local.y + half_size.y) / max(half_size.y * 1.15, 1.0));
     float above = 1.0 - from_top;
-    glass += white * optics.z * above * above * (dark ? 0.07 : 0.13);
+    glass += white * optics.z * above * above * above * (dark ? 0.08 : 0.14);
 
     glass = saturate(glass);
     float out_a = cover + shadow * (1.0 - edge_cov);
