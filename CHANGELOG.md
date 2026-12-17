@@ -2,6 +2,71 @@
 
 Each version starts with a short summary, followed by a list of changes, written in every interface language: Vietnamese, English, Simplified Chinese, Japanese, Russian, Korean, Spanish, French and German. Gonavo shows the section that matches its interface language in Settings > Updates, and the release workflow publishes the same section on GitHub Releases.
 
+## v0.2.55
+
+### Tiếng Việt
+
+Sửa lỗi trình khởi chạy bị treo rồi thoát đột ngột khi chọn tệp, nhấn `Ctrl+Enter`, nhấn `Esc` hoặc bấm lại phím tắt lúc đang ở chế độ chuyển nhanh (Quick Switch) trên cả hộp thoại Windows chuẩn lẫn WacOS Finder.
+
+- Kết thúc lượt mượn `RefCell` của hộp thoại đang hoạt động trước khi ẩn cửa sổ và trả tiêu điểm về hộp thoại, tránh lỗi xung đột mượn đệ quy khi Windows gửi thông điệp mất tiêu điểm đồng bộ.
+- Đặt trạng thái cửa sổ về đã ẩn trước khi gọi `ShowWindow(SW_HIDE)` trong `hide_immediately` để không khởi động lại vòng hoạt ảnh đóng cửa sổ một cách dư thừa.
+
+### English
+
+Fixed a crash where the launcher froze and exited when picking a file, pressing `Ctrl+Enter`, pressing `Esc`, or toggling the shortcut while Quick Switch was active on both standard Windows and WacOS Finder dialogs.
+
+- Released the active dialog `RefCell` borrow before hiding the launcher and returning focus to the dialog, preventing a re-entrant borrow panic when Windows delivers synchronous deactivation messages.
+- Updated window presence to hidden before `ShowWindow(SW_HIDE)` in `hide_immediately` so deactivation does not restart a closing animation.
+
+### 简体中文
+
+修复在 Windows 标准对话框和 WacOS Finder 对话框中使用快速切换（Quick Switch）时，选择文件、按 `Ctrl+Enter`、按 `Esc` 或再次按快捷键导致启动器卡死并崩溃的问题。
+
+- 在隐藏启动器并将焦点交回对话框之前先释放当前对话框的 `RefCell` 借用，避免 Windows 同步发送失焦消息时触发重入借用冲突。
+- 在 `hide_immediately` 中先将窗口状态设为隐藏再调用 `ShowWindow(SW_HIDE)`，避免失焦回调重复启动关闭动画。
+
+### 日本語
+
+Windows 標準ダイアログおよび WacOS Finder ダイアログでクイック切替（Quick Switch）を使用中、ファイル選択や `Ctrl+Enter`、`Esc`、ショートカット再押下時にランチャーが固まって終了する不具合を修正しました。
+
+- ランチャーを閉じてダイアログへフォーカスを戻す前にアクティブなダイアログの `RefCell` 借用を解放し、Windows の同期的な非アクティブ化メッセージによる再入パニックを防ぎました。
+- `hide_immediately` で `ShowWindow(SW_HIDE)` の前にウィンドウ状態を非表示へ更新し、閉じアニメーションが不要に再開されないようにしました。
+
+### Русский
+
+Исправлено зависание и аварийное завершение лаунчера при выборе файла, нажатии `Ctrl+Enter`, `Esc` или повторном нажатии горячей клавиши в режиме быстрого перехода (Quick Switch) как в стандартных окнах Windows, так и в WacOS Finder.
+
+- Заимствование `RefCell` активного диалога теперь освобождается до скрытия окна и возврата фокуса, что исключает повторное конфликтное заимствование при синхронном сообщении потери фокуса от Windows.
+- В `hide_immediately` состояние окна переводится в скрытое до вызова `ShowWindow(SW_HIDE)`, чтобы потеря фокуса не запускала анимацию закрытия повторно.
+
+### 한국어
+
+Windows 기본 대화 상자와 WacOS Finder 대화 상자에서 빠른 전환(Quick Switch) 사용 중 파일을 선택하거나 `Ctrl+Enter`, `Esc`, 단축키를 다시 누를 때 런처가 멈추고 종료되던 오류를 수정했습니다.
+
+- 창을 숨기고 대화 상자로 포커스를 돌려주기 전에 활성 대화 상자의 `RefCell` 대여를 먼저 해제해 Windows의 동기 비활성화 메시지에서 재진입 패닉이 발생하지 않도록 했습니다.
+- `hide_immediately`에서 `ShowWindow(SW_HIDE)` 호출 전에 창 상태를 숨김으로 바꿔 닫기 애니메이션이 불필요하게 다시 시작되지 않게 했습니다.
+
+### Español
+
+Se corrigió un fallo por el que el lanzador se congelaba y cerraba al elegir un archivo, pulsar `Ctrl+Enter`, pulsar `Esc` o volver a pulsar el atajo con el cambio rápido (Quick Switch) activo tanto en diálogos estándar de Windows como en WacOS Finder.
+
+- Se libera el préstamo `RefCell` del diálogo activo antes de ocultar el lanzador y devolver el foco al diálogo, evitando un fallo de préstamo reentrante cuando Windows envía mensajes síncronos de desactivación.
+- Se marca el estado de la ventana como oculto antes de llamar a `ShowWindow(SW_HIDE)` en `hide_immediately` para que no se reinicie la animación de cierre.
+
+### Français
+
+Correction d’un plantage où le lanceur se figeait puis se fermait lors du choix d’un fichier, d’un appui sur `Ctrl+Enter`, `Esc` ou d’un nouvel appui sur le raccourci en mode changement rapide (Quick Switch), dans les boîtes de dialogue Windows comme dans WacOS Finder.
+
+- L’emprunt `RefCell` de la boîte de dialogue active est désormais libéré avant de masquer le lanceur et de rendre le focus, ce qui évite un conflit d’emprunt réentrant lors des messages synchrones de désactivation de Windows.
+- L’état de la fenêtre passe à masqué avant `ShowWindow(SW_HIDE)` dans `hide_immediately` afin de ne pas relancer l’animation de fermeture.
+
+### Deutsch
+
+Ein Absturz wurde behoben, bei dem der Launcher beim Auswählen einer Datei sowie bei `Ctrl+Enter`, `Esc` oder erneutem Drücken des Kürzels im Schnellwechsel (Quick Switch) sowohl in Windows-Standarddialogen als auch in WacOS Finder einfror und beendet wurde.
+
+- Die `RefCell`-Ausleihe des aktiven Dialogs wird nun freigegeben, bevor der Launcher ausgeblendet und der Fokus zurückgegeben wird; dadurch tritt bei synchronen Deaktivierungsnachrichten von Windows kein erneuter Ausleihkonflikt mehr auf.
+- In `hide_immediately` wird der Fensterstatus vor `ShowWindow(SW_HIDE)` auf ausgeblendet gesetzt, damit die Schließanimation nicht erneut startet.
+
 ## v0.2.54
 
 ### Tiếng Việt

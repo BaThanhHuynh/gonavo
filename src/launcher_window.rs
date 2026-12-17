@@ -1178,10 +1178,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
                 return 0;
             }
             if matches!(ui.presence.get(), Presence::Open | Presence::Opening(_)) {
-                if let Some(dlg) = ui.active_dialog.borrow().clone() {
+                let dlg = ui.current_dialog();
+                ui.hide();
+                if let Some(dlg) = dlg {
                     dialog::focus_dialog(&dlg);
                 }
-                ui.hide();
             } else {
                 ui.show(true);
             }
@@ -1604,7 +1605,7 @@ impl Ui {
     }
 
     fn place(&self) {
-        let monitor = if let Some(dlg) = self.active_dialog.borrow().as_ref() {
+        let monitor = if let Some(dlg) = self.current_dialog() {
             unsafe { MonitorFromWindow(dlg.hwnd as HWND, MONITOR_DEFAULTTONEAREST) }
         } else {
             let mut cursor = POINT::default();
@@ -2260,6 +2261,14 @@ impl Ui {
         });
     }
 
+    fn current_dialog(&self) -> Option<FileDialog> {
+        self.active_dialog.borrow().clone()
+    }
+
+    fn has_dialog(&self) -> bool {
+        self.active_dialog.borrow().is_some()
+    }
+
     fn dialog_kind(&self) -> Option<DialogKind> {
         self.active_dialog.borrow().as_ref().map(|d| d.kind)
     }
@@ -2441,6 +2450,7 @@ impl Ui {
     fn hide_immediately(&self) {
         self.cancel_pending_drag();
         self.stop_animation();
+        self.presence.set(Presence::Hidden);
         if self.active_dialog.borrow_mut().take().is_some() {
             self.explorer_folders.borrow_mut().clear();
             self.mode.set(Mode::Search);
@@ -2459,7 +2469,6 @@ impl Ui {
         self.cursor.set(None);
         self.settings_hover.set(false);
         self.clear_touch();
-        self.presence.set(Presence::Hidden);
     }
 
     fn trim_idle_memory(&self) {
@@ -2622,7 +2631,8 @@ impl Ui {
             return;
         }
         let key = fold(query);
-        if let Some(cached) = self.web_cache.borrow().get(&key).cloned() {
+        let cached = self.web_cache.borrow().get(&key).cloned();
+        if let Some(cached) = cached {
             self.web_query.replace(query.to_owned());
             self.web_suggestions.replace(cached);
             return;
@@ -2689,7 +2699,8 @@ impl Ui {
                     lang.code(),
                     online
                 );
-                if let Some(cached) = self.dict_cache.borrow().get(&cache_key).cloned() {
+                let cached = self.dict_cache.borrow().get(&cache_key).cloned();
+                if let Some(cached) = cached {
                     self.found.replace(cached);
                     self.arrange(false);
                 } else {
@@ -3808,7 +3819,7 @@ impl Ui {
                 if !control
                     && !composing(self.edit.get())
                     && self.field.borrow().text.is_empty()
-                    && self.active_dialog.borrow().is_some() =>
+                    && self.has_dialog() =>
             {
                 self.leave_dialog();
             }
@@ -3857,11 +3868,12 @@ impl Ui {
                 }
             }
             VK_ESCAPE => {
-                if !self.field.borrow().text.is_empty() {
+                let has_text = !self.field.borrow().text.is_empty();
+                if has_text {
                     unsafe { SetWindowTextW(self.edit.get(), wide("").as_ptr()) };
-                } else if let Some(dlg) = self.active_dialog.borrow().clone() {
-                    dialog::focus_dialog(&dlg);
+                } else if let Some(dlg) = self.current_dialog() {
                     self.hide();
+                    dialog::focus_dialog(&dlg);
                 } else if self.mode.get() != Mode::Search {
                     self.enter(Mode::Search);
                 } else {
@@ -3903,7 +3915,7 @@ impl Ui {
                     return;
                 }
                 let query = self.items_query.borrow().clone();
-                if let Some(dlg) = self.active_dialog.borrow().clone()
+                if let Some(dlg) = self.current_dialog()
                     && matches!(item.kind, Kind::File | Kind::Directory)
                     && let Some(path) = launcher::file_location(&item)
                 {
@@ -3913,8 +3925,8 @@ impl Ui {
                         thread::spawn(move || usage::record_learned(&query, &target));
                     }
                     let is_dir = item.kind == Kind::Directory;
-                    dialog::focus_dialog(&dlg);
                     self.hide_immediately();
+                    dialog::focus_dialog(&dlg);
                     thread::spawn(move || {
                         dialog::apply(&dlg, &path, is_dir, false);
                     });
@@ -3955,7 +3967,7 @@ impl Ui {
         let Some(path) = launcher::file_location(&item) else {
             return;
         };
-        if let Some(dlg) = self.active_dialog.borrow().clone()
+        if let Some(dlg) = self.current_dialog()
             && matches!(item.kind, Kind::File | Kind::Directory)
         {
             let query = self.items_query.borrow().clone();
@@ -3965,8 +3977,8 @@ impl Ui {
                 thread::spawn(move || usage::record_learned(&query, &target));
             }
             let is_dir = item.kind == Kind::Directory;
-            dialog::focus_dialog(&dlg);
             self.hide_immediately();
+            dialog::focus_dialog(&dlg);
             thread::spawn(move || {
                 dialog::apply(&dlg, &path, is_dir, true);
             });
@@ -4290,7 +4302,7 @@ impl Ui {
         if let Some(index) = self.row_at(position) {
             self.hold(Press::Slot(index));
             if !self.searching.get()
-                && self.active_dialog.borrow().is_none()
+                && !self.has_dialog()
                 && let Some(path) = self
                     .item_at(index)
                     .and_then(|item| drag::draggable_path(&item))
@@ -8272,5 +8284,19 @@ mod tests {
         assert!(!super::capture_lost(hwnd, hwnd as super::LPARAM));
         assert!(super::capture_lost(hwnd, 0));
         assert!(super::capture_lost(hwnd, 0x5678));
+    }
+
+    #[test]
+    fn active_dialog_borrows_do_not_span_if_let_bodies() {
+        let source = include_str!("launcher_window.rs");
+        let prod = source.split("#[cfg(test)]").next().unwrap_or(source);
+        for (index, line) in prod.lines().enumerate() {
+            assert!(
+                !(line.contains("if let") && line.contains("active_dialog.borrow(")),
+                "line {} holds active_dialog RefCell borrow across an if-let body: {}",
+                index + 1,
+                line.trim()
+            );
+        }
     }
 }
