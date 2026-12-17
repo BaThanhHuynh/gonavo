@@ -1,0 +1,33 @@
+name: Feature request
+description: Suggest an improvement or new capability for Gonavo
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Gonavo focuses on staying fast, native and lightweight on Windows. Please describe the workflow problem you are trying to solve.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the task or frustration you run into today.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe how you would expect this to work (shortcut, query syntax, setting or CLI option).
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or references
+      description: Optional examples from other tools or workarounds you currently use.
+    validations:
+      required: false

@@ -1,0 +1,66 @@
+name: Bug report
+description: Report a bug, crash, missing file or visual glitch in Gonavo
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug. For security vulnerabilities, please do not open a public issue; follow [SECURITY.md](https://github.com/qivarnq3g/gonavo/blob/main/SECURITY.md) instead.
+
+  - type: input
+    id: version
+    attributes:
+      label: Gonavo version
+      description: Run `gonavo --version` or check Settings > Updates.
+      placeholder: "v0.2.52"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: edition
+    attributes:
+      label: Edition
+      options:
+        - Installer (Setup)
+        - Portable (Zip)
+        - Built from source
+    validations:
+      required: true
+
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version and DPI scale
+      description: For example, Windows 11 24H2 (150% DPI) or Windows 10 22H2 (100% DPI).
+      placeholder: "Windows 11 24H2, 125% DPI"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly, including what you expected to see instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: List the exact steps or query needed to reproduce the issue.
+      placeholder: |
+        1. Press Alt+Space
+        2. Type "..."
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots or extra context
+      description: Optional screenshots, glass style / theme settings, drive file system (NTFS/exFAT/FAT32), or relevant `gonavo q` output.
+    validations:
+      required: false

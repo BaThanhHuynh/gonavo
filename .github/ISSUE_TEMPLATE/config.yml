@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability privately
+    url: https://github.com/qivarnq3g/gonavo/security/advisories/new
+    about: Use GitHub Private Vulnerability Reporting instead of opening a public issue.
+  - name: Latest releases and changelog
+    url: https://github.com/qivarnq3g/gonavo/releases
+    about: Check whether an issue has already been fixed in a newer version.
