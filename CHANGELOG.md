@@ -2,6 +2,71 @@
 
 Each version starts with a short summary, followed by a list of changes, written in every interface language: Vietnamese, English, Simplified Chinese, Japanese, Russian, Korean, Spanish, French and German. Gonavo shows the section that matches its interface language in Settings > Updates, and the release workflow publishes the same section on GitHub Releases.
 
+## v0.2.48
+
+### Tiếng Việt
+
+Tách riêng hạn mức tìm nội dung (`in:`) cho ghi chú và tài liệu Office (`.txt`, `.docx`, `.xlsx`, `.pptx`, `.rtf`) khỏi các tệp Markdown/CSV số lượng lớn, đồng thời quét các tệp văn bản thuần siêu nhanh trước khi giải nén tệp Office để tìm ra ngay cả những ghi chú cũ nhiều tháng mà không cần gõ đuôi tệp.
+
+- Chia ứng viên `Catalog::content_slots` khi không lọc đuôi thành 3 nhóm: 50% cho ghi chú và Office, 25% cho Markdown/CSV, và 25% cho mã nguồn/cấu hình.
+- Sắp xếp quét các tệp văn bản thuần trước tệp Office nén ZIP trong `prioritize_content_paths`, tránh để vài chục tệp Office dung lượng lớn ngốn hết ngân sách thời gian 2,5 giây trước khi kịp đọc các tệp `.txt` nhỏ.
+
+### English
+
+Separated personal notes and Office documents (`.txt`, `.docx`, `.xlsx`, `.pptx`, `.rtf`) from high-volume Markdown/CSV files in unfiltered content search (`in:`), and scanned fast plain-text files before decompressing Office archives so months-old notes show up without typing an extension filter.
+
+- Split unfiltered `Catalog::content_slots` into three quotas: 50% notes and Office documents, 25% Markdown and tabular data, and 25% source code and configuration.
+- Ordered plain-text candidates ahead of ZIP-compressed Office files in `prioritize_content_paths` so large Office archives do not exhaust the 2.5-second scan budget before small `.txt` files are read.
+
+### 简体中文
+
+在未指定扩展名的内容搜索（`in:`）中将个人笔记与 Office 文档（`.txt`、`.docx`、`.xlsx`、`.pptx`、`.rtf`）与大量 Markdown/CSV 文件分开配额，并优先扫描纯文本文件再解压 Office 压缩包，无需输入扩展名即可搜出数月前的笔记。
+
+- 在无扩展名过滤时将 `Catalog::content_slots` 分为三类配额：50% 笔记与 Office 文档、25% Markdown/CSV、25% 代码与配置。
+- 在 `prioritize_content_paths` 中将纯文本文件排在 ZIP 压缩的 Office 文件之前扫描，避免大型 Office 文档耗尽 2.5 秒预算而漏掉小型 `.txt` 文件。
+
+### 日本語
+
+拡張子なしのファイル内容検索（`in:`）で、メモと Office 文書（`.txt`・`.docx`・`.xlsx`・`.pptx`・`.rtf`）の枠を大量の Markdown/CSV から分離し、Office 圧縮ファイルの展開より先に高速なプレーンテキストを走査することで、拡張子を入力せず数か月前のメモも見つけられるようにしました。
+
+- 拡張子フィルタなしの `Catalog::content_slots` をメモ・Office 50%、Markdown・CSV 25%、コード・設定 25% の 3 枠に分割しました。
+- `prioritize_content_paths` で ZIP 圧縮の Office ファイルより先にプレーンテキストを走査するよう並べ替え、大きな Office ファイルが 2.5 秒の走査予算を使い切って小さな `.txt` を見落とすのを防ぎました。
+
+### Русский
+
+Квота личных заметок и документов Office (`.txt`, `.docx`, `.xlsx`, `.pptx`, `.rtf`) при поиске по содержимому (`in:`) без фильтра отделена от массивов Markdown/CSV, а быстрые текстовые файлы теперь просматриваются раньше распаковки архивов Office, чтобы находить заметки многомесячной давности без указания расширения.
+
+- `Catalog::content_slots` без фильтра расширений распределяет квоту на три группы: 50% для заметок и Office, 25% для Markdown/CSV и 25% для кода и конфигураций.
+- В `prioritize_content_paths` обычные текстовые файлы поставлены перед ZIP-архивами Office, чтобы крупные документы Office не расходовали весь бюджет 2,5 с до чтения небольших `.txt`.
+
+### 한국어
+
+확장자를 지정하지 않은 내용 검색(`in:`)에서 개인 메모 및 Office 문서(`.txt`, `.docx`, `.xlsx`, `.pptx`, `.rtf`) 할당량을 대량의 Markdown/CSV와 분리하고, Office 압축 파일 해제보다 빠른 일반 텍스트 파일을 먼저 스캔해 확장자 없이도 몇 달 전 메모를 바로 찾도록 개선했습니다.
+
+- 확장자 필터가 없을 때 `Catalog::content_slots`를 메모·Office 50%, Markdown·CSV 25%, 코드·설정 25%의 3개 할당량으로 분리했습니다.
+- `prioritize_content_paths`에서 ZIP 압축 Office 파일보다 일반 텍스트 파일을 먼저 배치해, 대용량 Office 문서가 2.5초 스캔 예산을 소진해 작은 `.txt`를 놓치는 일을 방지했습니다.
+
+### Español
+
+Se separó la cuota de notas personales y documentos Office (`.txt`, `.docx`, `.xlsx`, `.pptx`, `.rtf`) de los archivos Markdown/CSV numerosos en las búsquedas de contenido sin filtro (`in:`), y se escanean los archivos de texto plano antes de descomprimir Office para encontrar notas antiguas sin escribir la extensión.
+
+- `Catalog::content_slots` divide ahora la cuota sin filtro en tres grupos: 50% para notas y Office, 25% para Markdown/CSV y 25% para código y configuración.
+- `prioritize_content_paths` ordena los archivos de texto plano antes que los archivos Office comprimidos en ZIP para que documentos Office pesados no agoten el presupuesto de 2,5 s antes de leer `.txt` pequeños.
+
+### Français
+
+Séparation du quota des notes personnelles et documents Office (`.txt`, `.docx`, `.xlsx`, `.pptx`, `.rtf`) des fichiers Markdown/CSV nombreux lors des recherches dans le contenu (`in:`) sans filtre, avec analyse prioritaire des fichiers texte brut avant la décompression Office pour retrouver des notes anciennes sans préciser l’extension.
+
+- `Catalog::content_slots` répartit désormais le quota sans filtre en trois parts : 50% pour les notes et Office, 25% pour Markdown/CSV et 25% pour le code et la configuration.
+- `prioritize_content_paths` place les fichiers texte brut avant les archives ZIP Office afin que les gros documents Office n’épuisent pas le budget de 2,5 s avant la lecture des petits `.txt`.
+
+### Deutsch
+
+Für ungefilterte Inhaltssuchen (`in:`) wurden persönliche Notizen und Office-Dokumente (`.txt`, `.docx`, `.xlsx`, `.pptx`, `.rtf`) von umfangreichen Markdown/CSV-Beständen getrennt, und reine Textdateien werden nun vor dem Entpacken von Office-Archiven durchsucht, damit auch Monate alte Notizen ohne Endungsfilter erscheinen.
+
+- `Catalog::content_slots` teilt das Kontingent ohne Erweiterungsfilter nun dreifach auf: 50% für Notizen und Office, 25% für Markdown/CSV und 25% für Code und Konfiguration.
+- `prioritize_content_paths` prüft reine Textdateien vor ZIP-komprimierten Office-Dateien, damit große Office-Archive das 2,5-Sekunden-Budget nicht aufbrauchen, bevor kleine `.txt`-Dateien gelesen werden.
+
 ## v0.2.47
 
 ### Tiếng Việt

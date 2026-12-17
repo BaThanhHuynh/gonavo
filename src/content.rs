@@ -115,21 +115,16 @@ pub fn is_supported_extension(ext: &str) -> bool {
         .any(|supported| supported.eq_ignore_ascii_case(ext))
 }
 
-pub fn is_document_extension(ext: &str) -> bool {
-    matches!(
-        ext,
-        "txt"
-            | "md"
-            | "markdown"
-            | "docx"
-            | "xlsx"
-            | "pptx"
-            | "csv"
-            | "tsv"
-            | "rtf"
-            | "org"
-            | "rst"
-    )
+pub fn is_personal_document_extension(ext: &str) -> bool {
+    matches!(ext, "txt" | "docx" | "xlsx" | "pptx" | "rtf")
+}
+
+pub fn is_markup_or_data_extension(ext: &str) -> bool {
+    matches!(ext, "md" | "markdown" | "csv" | "tsv" | "org" | "rst")
+}
+
+pub fn is_office_path(path_lower: &str) -> bool {
+    path_lower.ends_with(".docx") || path_lower.ends_with(".xlsx") || path_lower.ends_with(".pptx")
 }
 
 pub fn is_ignored_path(path_lower: &str) -> bool {

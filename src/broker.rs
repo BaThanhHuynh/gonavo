@@ -1028,7 +1028,13 @@ pub fn content_candidates(extensions: &[String]) -> io::Result<Vec<PathBuf>> {
 
 fn prioritize_content_paths(paths: &mut Vec<PathBuf>) {
     paths.retain(|p| !crate::content::is_ignored_path(&p.to_string_lossy().to_ascii_lowercase()));
-    paths.sort_by_key(|p| crate::content::path_priority(&p.to_string_lossy().to_ascii_lowercase()));
+    paths.sort_by_key(|p| {
+        let lower = p.to_string_lossy().to_ascii_lowercase();
+        (
+            crate::content::is_office_path(&lower),
+            crate::content::path_priority(&lower),
+        )
+    });
 }
 
 pub fn query(query: &str) -> io::Result<Vec<PathBuf>> {

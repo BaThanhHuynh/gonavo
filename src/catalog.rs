@@ -1100,13 +1100,20 @@ impl Catalog {
         if limit == 0 {
             return Vec::new();
         }
-        let split_docs = extensions.is_empty() && limit >= 4;
-        let doc_limit = if split_docs { limit * 3 / 4 } else { limit };
-        let other_limit = if split_docs { limit - doc_limit } else { 0 };
-        let mut doc_heap: BinaryHeap<Reverse<(u32, Reverse<u32>)>> =
-            BinaryHeap::with_capacity(doc_limit.min(4096) + 1);
-        let mut other_heap: BinaryHeap<Reverse<(u32, Reverse<u32>)>> =
-            BinaryHeap::with_capacity(other_limit.min(2048) + 1);
+        let split_tiers = extensions.is_empty() && limit >= 4;
+        let personal_limit = if split_tiers { limit / 2 } else { limit };
+        let markup_limit = if split_tiers { limit / 4 } else { 0 };
+        let code_limit = if split_tiers {
+            limit - personal_limit - markup_limit
+        } else {
+            0
+        };
+        let mut personal_heap: BinaryHeap<Reverse<(u32, Reverse<u32>)>> =
+            BinaryHeap::with_capacity(personal_limit.min(4096) + 1);
+        let mut markup_heap: BinaryHeap<Reverse<(u32, Reverse<u32>)>> =
+            BinaryHeap::with_capacity(markup_limit.min(2048) + 1);
+        let mut code_heap: BinaryHeap<Reverse<(u32, Reverse<u32>)>> =
+            BinaryHeap::with_capacity(code_limit.min(2048) + 1);
         let mut noise_cache = FastU32Map::default();
         let mut ext_buf = [0u8; 10];
         for (position, entry) in self.entries.iter().enumerate() {
@@ -1153,10 +1160,13 @@ impl Catalog {
             }
             let sort_key = if stale { u32::MAX } else { modified };
             let candidate = (sort_key, Reverse(position as u32));
-            let (heap, cap) = if !split_docs || crate::content::is_document_extension(ext) {
-                (&mut doc_heap, doc_limit)
+            let (heap, cap) = if !split_tiers || crate::content::is_personal_document_extension(ext)
+            {
+                (&mut personal_heap, personal_limit)
+            } else if crate::content::is_markup_or_data_extension(ext) {
+                (&mut markup_heap, markup_limit)
             } else {
-                (&mut other_heap, other_limit)
+                (&mut code_heap, code_limit)
             };
             if heap.len() == cap && candidate <= heap.peek().unwrap().0 {
                 continue;
@@ -1169,9 +1179,10 @@ impl Catalog {
                 heap.pop();
             }
         }
-        let mut selected: Vec<(u32, u32)> = doc_heap
+        let mut selected: Vec<(u32, u32)> = personal_heap
             .into_iter()
-            .chain(other_heap)
+            .chain(markup_heap)
+            .chain(code_heap)
             .map(|Reverse((key, Reverse(pos)))| (key, pos))
             .collect();
         selected.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
