@@ -2,6 +2,62 @@
 
 Each version starts with a short summary, followed by a list of changes, written in every interface language: Vietnamese, English, Simplified Chinese, Japanese, Russian, Korean, Spanish, French and German. Gonavo shows the section that matches its interface language in Settings > Updates, and the release workflow publishes the same section on GitHub Releases.
 
+## v0.2.47
+
+### Tiếng Việt
+
+Dành riêng hạn mức ưu tiên cho tài liệu và ghi chú khi tìm nội dung trong tệp (`in:`) không chỉ định đuôi, giúp các tệp `.txt`, `.md`, `.docx`, `.xlsx`, `.pptx` sửa từ nhiều tháng trước không bị hàng nghìn tệp mã nguồn mới hơn đẩy khỏi phạm vi quét.
+
+- Tách hạn mức chọn ứng viên trong `Catalog::content_slots` (3/4 cho nhóm tài liệu/ghi chú, 1/4 cho mã nguồn và cấu hình) khi truy vấn `in:` không kèm bộ lọc đuôi tệp, đồng thời nâng tổng giới hạn ứng viên toàn máy lên 6.144 tệp.
+
+### English
+
+Reserved a dedicated candidate quota for documents and notes during unfiltered in-file content searches (`in:`) so older `.txt`, `.md`, `.docx`, `.xlsx` and `.pptx` files are not crowded out by thousands of recently modified source files.
+
+- Split `Catalog::content_slots` into a 3/4 document-and-notes quota and a 1/4 code-and-config quota when no extension filter is specified, and raised the global candidate limit to 6,144 files.
+
+### 简体中文
+
+在未指定扩展名的文件内容搜索（`in:`）中为文档与笔记预留专属配额，避免数月前修改的 `.txt`、`.md`、`.docx`、`.xlsx`、`.pptx` 文件被大量近期代码文件挤出扫描范围。
+
+- 当 `in:` 查询未带扩展名过滤时，在 `Catalog::content_slots` 中将候选配额按 3/4 分配给文档与笔记、1/4 分配给代码与配置文件，并将全局候选上限提升至 6,144。
+
+### 日本語
+
+拡張子を指定しないファイル内容検索（`in:`）で文書・メモ専用の候補枠を確保し、数か月前に更新した `.txt`・`.md`・`.docx`・`.xlsx`・`.pptx` が大量のソースコードに押し出されないようにしました。
+
+- 拡張子フィルタなしの `in:` 検索において `Catalog::content_slots` の候補枠を文書・メモ 3/4、コード・設定 1/4 に分離し、全体の候補上限を 6,144 ファイルへ引き上げました。
+
+### Русский
+
+Выделена отдельная квота кандидатов для документов и заметок при поиске по содержимому (`in:`) без фильтра расширений, чтобы более старые файлы `.txt`, `.md`, `.docx`, `.xlsx` и `.pptx` не вытеснялись тысячами свежих файлов исходного кода.
+
+- Квота `Catalog::content_slots` без фильтра расширений разделена в пропорции 3/4 для документов и заметок и 1/4 для кода и конфигураций, а общий лимит кандидатов увеличен до 6 144 файлов.
+
+### 한국어
+
+확장자를 지정하지 않은 파일 내용 검색(`in:`)에서 문서 및 메모 전용 후보 할당량을 확보해, 몇 달 전 수정한 `.txt`, `.md`, `.docx`, `.xlsx`, `.pptx` 파일이 수많은 최신 코드 파일에 밀려 누락되지 않도록 개선했습니다.
+
+- 확장자 필터가 없는 `in:` 검색 시 `Catalog::content_slots`의 후보 한도를 문서·메모 3/4, 코드·설정 1/4로 분리하고 전체 후보 한도를 6,144개로 확대했습니다.
+
+### Español
+
+Se reservó una cuota dedicada para documentos y notas en las búsquedas de contenido (`in:`) sin filtro de extensión, evitando que archivos `.txt`, `.md`, `.docx`, `.xlsx` y `.pptx` más antiguos queden desplazados por miles de archivos de código recientes.
+
+- `Catalog::content_slots` divide ahora la cuota en 3/4 para documentos y notas y 1/4 para código y configuración cuando no se especifica extensión, y eleva el límite global de candidatos a 6.144 archivos.
+
+### Français
+
+Réservation d’un quota dédié aux documents et notes lors des recherches dans le contenu (`in:`) sans filtre d’extension afin que les fichiers `.txt`, `.md`, `.docx`, `.xlsx` et `.pptx` plus anciens ne soient plus évincés par des milliers de fichiers de code récents.
+
+- `Catalog::content_slots` répartit désormais les candidats à hauteur de 3/4 pour les documents et notes et 1/4 pour le code et la configuration en l’absence de filtre d’extension, tout en portant la limite globale à 6 144 fichiers.
+
+### Deutsch
+
+Für ungefilterte Volltextsuchen (`in:`) wurde ein eigenes Kontingent für Dokumente und Notizen reserviert, damit ältere `.txt`-, `.md`-, `.docx`-, `.xlsx`- und `.pptx`-Dateien nicht von tausenden neueren Quellcodedateien verdrängt werden.
+
+- `Catalog::content_slots` teilt das Kandidatenlimit ohne Erweiterungsfilter nun im Verhältnis 3/4 für Dokumente und Notizen zu 1/4 für Code und Konfiguration auf und hebt das Gesamtlimit auf 6.144 Dateien an.
+
 ## v0.2.46
 
 ### Tiếng Việt

@@ -30,7 +30,7 @@ const EXCLUDE_SEP: char = '\x1f';
 const MAX_EXCLUDES: usize = 64;
 const HIT_FLAG_DIR: u8 = 1;
 const HIT_FLAG_SIZE: u8 = 2;
-const CONTENT_LIMIT: usize = 4096;
+const CONTENT_LIMIT: usize = 6144;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CliHit {

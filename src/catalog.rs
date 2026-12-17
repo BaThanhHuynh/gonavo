@@ -1100,8 +1100,13 @@ impl Catalog {
         if limit == 0 {
             return Vec::new();
         }
-        let mut heap: BinaryHeap<Reverse<(u32, Reverse<u32>)>> =
-            BinaryHeap::with_capacity(limit.min(4096) + 1);
+        let split_docs = extensions.is_empty() && limit >= 4;
+        let doc_limit = if split_docs { limit * 3 / 4 } else { limit };
+        let other_limit = if split_docs { limit - doc_limit } else { 0 };
+        let mut doc_heap: BinaryHeap<Reverse<(u32, Reverse<u32>)>> =
+            BinaryHeap::with_capacity(doc_limit.min(4096) + 1);
+        let mut other_heap: BinaryHeap<Reverse<(u32, Reverse<u32>)>> =
+            BinaryHeap::with_capacity(other_limit.min(2048) + 1);
         let mut noise_cache = FastU32Map::default();
         let mut ext_buf = [0u8; 10];
         for (position, entry) in self.entries.iter().enumerate() {
@@ -1148,19 +1153,25 @@ impl Catalog {
             }
             let sort_key = if stale { u32::MAX } else { modified };
             let candidate = (sort_key, Reverse(position as u32));
-            if heap.len() == limit && candidate <= heap.peek().unwrap().0 {
+            let (heap, cap) = if !split_docs || crate::content::is_document_extension(ext) {
+                (&mut doc_heap, doc_limit)
+            } else {
+                (&mut other_heap, other_limit)
+            };
+            if heap.len() == cap && candidate <= heap.peek().unwrap().0 {
                 continue;
             }
             if self.dir_noise(entry.parent, &mut noise_cache) != 0 {
                 continue;
             }
             heap.push(Reverse(candidate));
-            if heap.len() > limit {
+            if heap.len() > cap {
                 heap.pop();
             }
         }
-        let mut selected: Vec<(u32, u32)> = heap
+        let mut selected: Vec<(u32, u32)> = doc_heap
             .into_iter()
+            .chain(other_heap)
             .map(|Reverse((key, Reverse(pos)))| (key, pos))
             .collect();
         selected.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
@@ -6311,5 +6322,25 @@ mod tests {
                 PathBuf::from("D:\\Docs\\newer.txt"),
             ]
         );
+
+        let mut mixed = Catalog::new(1, 0);
+        mixed.insert_link(record_meta(20, 5, true, "Work", 0, 100));
+        mixed.insert_link(record_meta(30, 20, false, "old_note.txt", 100, 100));
+        for i in 0..8u64 {
+            mixed.insert_link(record_meta(
+                40 + i,
+                20,
+                false,
+                &format!("code_{i}.rs"),
+                100,
+                1_000 + i as u32,
+            ));
+        }
+        let mixed_paths: Vec<PathBuf> = mixed
+            .content_slots(&[], 4)
+            .into_iter()
+            .filter_map(|slot| mixed.path("D:\\", slot))
+            .collect();
+        assert!(mixed_paths.contains(&PathBuf::from("D:\\Work\\old_note.txt")));
     }
 }

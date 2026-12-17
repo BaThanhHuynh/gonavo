@@ -115,6 +115,23 @@ pub fn is_supported_extension(ext: &str) -> bool {
         .any(|supported| supported.eq_ignore_ascii_case(ext))
 }
 
+pub fn is_document_extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        "txt"
+            | "md"
+            | "markdown"
+            | "docx"
+            | "xlsx"
+            | "pptx"
+            | "csv"
+            | "tsv"
+            | "rtf"
+            | "org"
+            | "rst"
+    )
+}
+
 pub fn is_ignored_path(path_lower: &str) -> bool {
     for part in path_lower.split(['\\', '/']) {
         if IGNORED_SEGMENTS.contains(&part) {
