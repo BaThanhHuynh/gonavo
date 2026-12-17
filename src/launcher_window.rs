@@ -4326,7 +4326,7 @@ impl Ui {
                 if clamped.right <= clamped.left || clamped.bottom <= clamped.top {
                     return;
                 }
-                (Some(clamped), Some(sub))
+                (Some(clamped), Some(surface_rect_to_dip(clamped, scale)))
             }
         };
         let scene = self.scene.borrow();
@@ -4988,7 +4988,7 @@ impl Ui {
         let list_clip = rect(0.0, top, WIDTH, bottom - 1.0 - top);
         painter.clip_aliased(list_clip);
         let scroll = self.scroll_now.get();
-        let edge = scroll > 0.5;
+        let edge = scroll > 0.5 && dirty_dip.is_none_or(|d| d.top < top + EDGE_FADE);
         if edge {
             unsafe {
                 painter.edge_mask.SetStartPoint(Vector2 { X: 0.0, Y: top });
@@ -5582,6 +5582,15 @@ fn dip_to_surface_rect(r: D2D_RECT_F, scale: f32) -> windows::Win32::Foundation:
         top: ((r.top + SHADOW_PAD) * scale).floor() as i32 - 1,
         right: ((r.right + SHADOW_PAD) * scale).ceil() as i32 + 1,
         bottom: ((r.bottom + SHADOW_PAD) * scale).ceil() as i32 + 1,
+    }
+}
+
+fn surface_rect_to_dip(r: windows::Win32::Foundation::RECT, scale: f32) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: r.left as f32 / scale - SHADOW_PAD - 1.0,
+        top: r.top as f32 / scale - SHADOW_PAD - 1.0,
+        right: r.right as f32 / scale - SHADOW_PAD + 1.0,
+        bottom: r.bottom as f32 / scale - SHADOW_PAD + 1.0,
     }
 }
 

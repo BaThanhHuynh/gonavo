@@ -2,6 +2,71 @@
 
 Each version starts with a short summary, followed by a list of changes, written in every interface language: Vietnamese, English, Simplified Chinese, Japanese, Russian, Korean, Spanish, French and German. Gonavo shows the section that matches its interface language in Settings > Updates, and the release workflow publishes the same section on GitHub Releases.
 
+## v0.2.46
+
+### Tiếng Việt
+
+Sửa lỗi chữ bị cắt đứt ngang khi di chuột hoặc chuyển dòng trong danh sách kết quả đã cuộn xuống.
+
+- Mở rộng vùng vẽ lại `contentBounds` của lớp làm mờ mép trên (`PushLayer`) theo đúng phạm vi pixel đã xóa của `BeginDraw` cộng lề an toàn, tránh để lại vệt xóa 1 đến 2 pixel cắt ngang qua chữ của dòng lân cận.
+- Bỏ qua bước tạo lớp `PushLayer` khi vùng vẽ lại của thanh chọn nằm hoàn toàn bên dưới dải mờ mép trên, vừa loại bỏ lỗi rạch chữ vừa giảm thêm tải vẽ khi di chuột ở danh sách đã cuộn.
+
+### English
+
+Fixed horizontal slicing artifacts across result text when hovering or moving the selection in a scrolled results list.
+
+- Derived the dirty-region `PushLayer` content bounds from the actual cleared surface rectangle plus a safety margin so partial redraws never leave an unpainted 1 to 2 pixel strip across neighboring rows.
+- Skipped pushing the top-edge fade layer when the selection's dirty region lies entirely below the top fade band, avoiding unnecessary offscreen layer passes while scrolling or hovering.
+
+### 简体中文
+
+修复在已滚动的搜索结果列表中移动鼠标或切换选中项时文字出现横向断层的问题。
+
+- 根据 `BeginDraw` 实际清除的像素矩形加上安全边距来计算顶部渐隐层（`PushLayer`）的 `contentBounds`，避免局部重绘在相邻行文字上留下 1 到 2 像素未重绘的空白条纹。
+- 当选中高亮的脏矩形完全位于顶部渐隐带下方时跳过 `PushLayer`，在消除断层的同时进一步降低滚动后悬停的绘制开销。
+
+### 日本語
+
+スクロールした検索結果リストでホバーや選択移動を行った際に文字が水平方向に途切れる表示崩れを修正しました。
+
+- 上端フェード用 `PushLayer` の `contentBounds` を `BeginDraw` で実際にクリアしたサーフェス矩形と安全マージンから算出するようにし、隣接行の文字に 1 から 2 ピクセルの未描画帯が残らないようにしました。
+- 選択ハイライトのダーティ領域が上端フェード帯より下に完全に収まる場合は `PushLayer` を省略し、スクロール後のホバー描画負荷もさらに低減しました。
+
+### Русский
+
+Исправлено горизонтальное разрезание текста строк при наведении курсора или перемещении выделения в прокрученном списке результатов.
+
+- Границы `contentBounds` слоя верхнего затухания (`PushLayer`) теперь вычисляются из фактически очищенного прямоугольника поверхности `BeginDraw` с запасом, чтобы частичная перерисовка не оставляла незакрашенную полосу в 1-2 пикселя поверх соседних строк.
+- Создание слоя `PushLayer` пропускается, когда обновляемая область выделения полностью находится ниже верхней зоны затухания, что дополнительно снижает нагрузку при наведении.
+
+### 한국어
+
+스크롤된 검색 결과 목록에서 마우스를 올리거나 선택을 이동할 때 글자가 가로로 잘려 보이던 렌더링 오류를 수정했습니다.
+
+- 상단 페이드 레이어(`PushLayer`)의 `contentBounds`를 `BeginDraw`로 실제 지워진 표면 사각형과 여유 폭 기준으로 계산해, 부분 다시 그리기 시 인접 행 글자에 1~2픽셀 빈 줄이 남지 않도록 했습니다.
+- 선택 하이라이트의 더티 영역이 상단 페이드 구간 아래에 완전히 놓일 때는 `PushLayer`를 생략해 불필요한 오프스크린 레이어 비용도 줄였습니다.
+
+### Español
+
+Se corrigieron los cortes horizontales en el texto de los resultados al mover el cursor o cambiar la selección en una lista desplazada.
+
+- Los límites `contentBounds` de la capa de desvanecimiento superior (`PushLayer`) ahora se calculan a partir del rectángulo realmente borrado en `BeginDraw` más un margen de seguridad, evitando franjas sin repintar de 1 a 2 píxeles sobre filas vecinas.
+- Se omite `PushLayer` cuando la región sucia de la selección queda completamente por debajo de la banda superior de desvanecimiento, reduciendo además el coste de dibujo al mover el cursor.
+
+### Français
+
+Correction des coupures horizontales sur le texte des résultats lors du survol ou du déplacement de la sélection dans une liste déjà défilée.
+
+- Les limites `contentBounds` de la couche de fondu supérieur (`PushLayer`) sont désormais calculées à partir du rectangle réellement effacé par `BeginDraw` avec une marge de sécurité, évitant toute bande non redessinée de 1 à 2 pixels sur les lignes voisines.
+- L’application de `PushLayer` est ignorée lorsque la zone sale de la sélection se trouve entièrement sous la bande de fondu supérieure, réduisant encore la charge graphique au survol.
+
+### Deutsch
+
+Behebt horizontale Schnittartefakte im Text der Suchergebnisse beim Überfahren oder Wechseln der Auswahl in einer gescrollten Ergebnisliste.
+
+- Die `contentBounds` des oberen Ausblende-Layers (`PushLayer`) werden nun aus dem tatsächlich durch `BeginDraw` gelöschten Oberflächenrechteck zuzüglich Sicherheitsrand berechnet, sodass beim partiellen Neuzeichnen kein 1 bis 2 Pixel breiter Streifen in Nachbarzeilen leer bleibt.
+- `PushLayer` wird übersprungen, wenn der neu zu zeichnende Auswahlbereich vollständig unterhalb des oberen Ausblendebands liegt, was zusätzlich die Zeichenlast beim Überfahren senkt.
+
 ## v0.2.45
 
 ### Tiếng Việt
