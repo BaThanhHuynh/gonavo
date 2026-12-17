@@ -2901,6 +2901,7 @@ impl Ui {
                     );
                 }
                 if items.is_empty()
+                    && !unavailable
                     && chip.is_none()
                     && !content::is_content_query(&query)
                     && query.chars().count() >= 2

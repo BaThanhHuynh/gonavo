@@ -2,6 +2,80 @@
 
 Each version starts with a short summary, followed by a list of changes, written in every interface language: Vietnamese, English, Simplified Chinese, Japanese, Russian, Korean, Spanish, French and German. Gonavo shows the section that matches its interface language in Settings > Updates, and the release workflow publishes the same section on GitHub Releases.
 
+## v0.2.45
+
+### Tiếng Việt
+
+Sửa lỗi tìm nội dung trong tệp (`in:`) bỏ sót các tệp mới chỉnh sửa trên giao diện, tăng tốc quét nội dung bằng đa luồng, và hiển thị rõ thông báo trạng thái dịch vụ khi dịch vụ tìm tệp chưa chạy.
+
+- Đổi cách chọn ứng viên cho tìm nội dung trong `Catalog::content_slots` sang ưu tiên các tệp mới sửa gần đây nhất (và các tệp mới tạo đang chờ cập nhật siêu dữ liệu) thay vì chỉ lấy các bản ghi đầu tiên theo thứ tự MFT, nâng giới hạn ứng viên toàn máy từ 320 lên 4.096 và giữ nguyên thứ tự mới nhất trong từng nhóm ưu tiên.
+- Quét nội dung tệp song song tối đa 4 luồng theo đúng thứ tự ưu tiên ban đầu và nâng giới hạn quét theo thư mục (`--in`) lên 4.096 tệp.
+- Sửa lỗi gợi ý "Tìm nội dung trong tệp" che mất thông báo dịch vụ chưa chạy khi người dùng tìm tệp mà dịch vụ Gonavo đang tắt hoặc bản Portable chưa có quyền quản trị.
+
+### English
+
+Fixed in-file content search (`in:`) missing recently edited files in the launcher, sped up content scanning with parallel workers, and restored the service-unavailable notice when the indexing service is not running.
+
+- Changed `Catalog::content_slots` to select the most recently modified files (and freshly created files with pending metadata) instead of the earliest MFT records, raised the global candidate limit from 320 to 4,096 with per-drive response budgets, and preserved recency ordering within each path priority tier.
+- Parallelized content scanning across up to 4 worker threads while preserving candidate priority order, and raised the scoped folder (`--in`) content limit from 400 to 4,096 files.
+- Prevented the "Search inside files" fallback action from hiding the service-unavailable message when the Gonavo indexing service is stopped or the Portable build is running without administrator rights.
+
+### 简体中文
+
+修复界面中的文件内容搜索（`in:`）遗漏近期修改文件的问题，通过多线程加快内容扫描速度，并在索引服务未运行时正确显示服务状态提示。
+
+- 调整 `Catalog::content_slots` 优先选取最近修改的文件（以及元数据待同步的新建文件）而非最早的 MFT 记录，将全局候选上限从 320 提高到 4,096 并按磁盘均分响应预算，同时在各路径优先级分组内保留最新修改顺序。
+- 使用最多 4 个工作线程并行扫描文件内容并保持原有优先级顺序，同时将目录范围搜索（`--in`）的文件上限从 400 提高到 4,096。
+- 修复在索引服务未启动或便携版未以管理员身份运行时，“在文件内容中搜索”提示项遮挡服务不可用提示的问题。
+
+### 日本語
+
+ランチャーでのファイル内容検索（`in:`）が最近編集したファイルを見落とす不具合を修正し、並列スキャンによる高速化と、インデックスサービス停止時の案内表示を修正しました。
+
+- `Catalog::content_slots` が古い MFT 順ではなく最近更新されたファイル（およびメタデータ未同期の新規ファイル）を優先して選ぶように変更し、全体候補の上限を 320 から 4,096 に引き上げ、各パス優先度グループ内の新しい順を維持しました。
+- ファイル内容のスキャンを最大 4 スレッドで並列化しつつ優先順位を保持し、フォルダ指定（`--in`）の上限を 400 から 4,096 ファイルに拡大しました。
+- インデックスサービスが停止中、またはポータブル版を標準権限で起動している場合に、「ファイル内容から検索」の候補がサービス停止メッセージを上書きして隠してしまう不具合を修正しました。
+
+### Русский
+
+Исправлен пропуск недавно изменённых файлов при поиске по содержимому (`in:`) в лаунчере, ускорено сканирование за счёт многопоточности и восстановлено отображение уведомления об остановленной службе индексации.
+
+- `Catalog::content_slots` теперь выбирает самые недавно изменённые файлы (и только что созданные файлы с ожидающими метаданными) вместо первых записей MFT; общий лимит кандидатов увеличен с 320 до 4 096 с распределением бюджета по дискам и сохранением порядка новизны внутри групп приоритета.
+- Сканирование содержимого распараллелено до 4 потоков с сохранением исходного порядка приоритета, а лимит поиска в выбранной папке (`--in`) увеличен с 400 до 4 096 файлов.
+- Пункт «Искать внутри файлов» больше не перекрывает сообщение о неработающей службе Gonavo, когда служба остановлена или портативная версия запущена без прав администратора.
+
+### 한국어
+
+런처의 파일 내용 검색(`in:`)에서 최근 수정한 파일이 누락되는 문제를 수정하고, 멀티스레드 스캔으로 속도를 높였으며, 색인 서비스가 실행 중이지 않을 때 안내 메시지가 정상 표시되도록 고쳤습니다.
+
+- `Catalog::content_slots`가 오래된 MFT 순서 대신 최근 수정된 파일(및 메타데이터 동기화 대기 중인 새 파일)을 우선 선택하도록 변경하고, 전체 후보 한도를 320개에서 4,096개로 늘리며 각 경로 우선순위 구간 내 최신 순서를 유지했습니다.
+- 기존 우선순위 순서를 유지하면서 최대 4개 스레드로 파일 내용을 병렬 스캔하도록 개선하고, 폴더 범위 검색(`--in`) 한도를 400개에서 4,096개 파일로 확대했습니다.
+- Gonavo 색인 서비스가 중지되었거나 포터블 버전을 일반 권한으로 실행한 상태에서 "파일 내용에서 검색" 제안 항목이 서비스 미실행 안내를 가리는 문제를 수정했습니다.
+
+### Español
+
+Se corrigió la omisión de archivos modificados recientemente en la búsqueda dentro de archivos (`in:`), se aceleró el escaneo con hilos en paralelo y se restauró el aviso cuando el servicio de indexación no está en ejecución.
+
+- `Catalog::content_slots` ahora selecciona los archivos modificados más recientemente (y los recién creados con metadatos pendientes) en lugar de los primeros registros MFT, eleva el límite global de candidatos de 320 a 4.096 con presupuesto repartido por unidad y conserva el orden por fecha dentro de cada nivel de prioridad.
+- El escaneo de contenido ahora usa hasta 4 hilos en paralelo manteniendo el orden de prioridad original, y el límite en búsquedas acotadas por carpeta (`--in`) sube de 400 a 4.096 archivos.
+- La sugerencia «Buscar dentro de archivos» ya no oculta el mensaje de servicio detenido cuando el servicio Gonavo no se está ejecutando o la versión portátil corre sin permisos de administrador.
+
+### Français
+
+Correction de l’oubli des fichiers récemment modifiés lors de la recherche dans le contenu (`in:`), accélération de l’analyse par parallélisation et rétablissement du message d’état lorsque le service d’indexation est arrêté.
+
+- `Catalog::content_slots` sélectionne désormais les fichiers modifiés le plus récemment (ainsi que les fichiers nouvellement créés aux métadonnées en attente) au lieu des premiers enregistrements MFT, porte la limite globale de candidats de 320 à 4 096 avec un budget réparti par lecteur et conserve l’ordre de fraîcheur dans chaque niveau de priorité.
+- L’analyse du contenu est parallélisée sur jusqu’à 4 threads tout en préservant l’ordre de priorité initial, et la limite des recherches limitées à un dossier (`--in`) passe de 400 à 4 096 fichiers.
+- L’action « Rechercher dans les fichiers » ne masque plus le message indiquant que le service Gonavo est arrêté lorsque le service ne tourne pas ou que l’édition portable est lancée sans droits administrateur.
+
+### Deutsch
+
+Behebt das Übersehen kürzlich geänderter Dateien bei der Volltextsuche (`in:`), beschleunigt das Einlesen durch Parallelisierung und zeigt den Hinweis zum gestoppten Indexdienst wieder zuverlässig an.
+
+- `Catalog::content_slots` wählt nun die zuletzt geänderten Dateien (sowie neu erstellte Dateien mit ausstehenden Metadaten) statt der frühesten MFT-Einträge, erhöht das globale Kandidatenlimit von 320 auf 4.096 mit pro Laufwerk aufgeteiltem Budget und behält die Aktualitätsreihenfolge je Prioritätsstufe bei.
+- Die Inhaltssuche arbeitet nun parallel mit bis zu 4 Threads unter Beibehaltung der ursprünglichen Prioritätsreihenfolge, und das Limit für Ordner-gefilterte Suchen (`--in`) steigt von 400 auf 4.096 Dateien.
+- Der Vorschlag „In Dateien suchen“ überdeckt nicht mehr die Meldung zum gestoppten Gonavo-Dienst, wenn der Dienst nicht läuft oder die Portable-Version ohne Administratorrechte gestartet wurde.
+
 ## v0.2.44
 
 ### Tiếng Việt

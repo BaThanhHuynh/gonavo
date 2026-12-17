@@ -30,7 +30,7 @@ const EXCLUDE_SEP: char = '\x1f';
 const MAX_EXCLUDES: usize = 64;
 const HIT_FLAG_DIR: u8 = 1;
 const HIT_FLAG_SIZE: u8 = 2;
-const CONTENT_LIMIT: usize = 320;
+const CONTENT_LIMIT: usize = 4096;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CliHit {
@@ -324,7 +324,8 @@ pub fn serve(log: bool) -> io::Result<()> {
                     .filter(|s| !s.is_empty())
                     .map(|s| s.to_ascii_lowercase())
                     .collect();
-                let per_drive = (CONTENT_LIMIT / drives.len().max(1)).max(80);
+                let per_drive = (CONTENT_LIMIT / drives.len().max(1)).max(256);
+                let drive_budget = RESPONSE_LIMIT / drives.len().max(1);
                 for drive in drives.iter_mut() {
                     if Instant::now() >= deadline {
                         break;
@@ -341,6 +342,7 @@ pub fn serve(log: bool) -> io::Result<()> {
                     }
                     let _identity = endpoint.impersonate(pipe)?;
                     if let Ok(mut root) = Root::open(&drive.volume.key) {
+                        let drive_limit = (response.len() + drive_budget).min(RESPONSE_LIMIT);
                         visible_response_limit(
                             &mut root,
                             catalog,
@@ -348,7 +350,7 @@ pub fn serve(log: bool) -> io::Result<()> {
                             &format!("{}\\", drive.name()),
                             deadline,
                             per_drive,
-                            RESPONSE_LIMIT,
+                            drive_limit,
                             false,
                             &mut access_time,
                             &mut response,
@@ -1019,17 +1021,14 @@ pub fn content_candidates(extensions: &[String]) -> io::Result<Vec<PathBuf>> {
     write_frame(&mut pipe, request.as_bytes())?;
     let response = read_frame(&mut pipe, RESPONSE_LIMIT)?;
     write_frame(&mut pipe, &[])?;
-    let mut paths = decode_paths(&response)?;
+    let mut paths = decode_paths_limit(&response, CONTENT_LIMIT)?;
     prioritize_content_paths(&mut paths);
     Ok(paths)
 }
 
 fn prioritize_content_paths(paths: &mut Vec<PathBuf>) {
     paths.retain(|p| !crate::content::is_ignored_path(&p.to_string_lossy().to_ascii_lowercase()));
-    paths.sort_by_key(|p| {
-        let lower = p.to_string_lossy().to_ascii_lowercase();
-        (crate::content::path_priority(&lower), lower.len())
-    });
+    paths.sort_by_key(|p| crate::content::path_priority(&p.to_string_lossy().to_ascii_lowercase()));
 }
 
 pub fn query(query: &str) -> io::Result<Vec<PathBuf>> {
@@ -1599,7 +1598,7 @@ impl LocalIndex {
                 "No accessible NTFS drives",
             ));
         }
-        let per_drive = (CONTENT_LIMIT / self.drives.len().max(1)).max(80);
+        let per_drive = (CONTENT_LIMIT / self.drives.len().max(1)).max(256);
         let mut paths = Vec::new();
         for drive in self.drives.iter_mut() {
             if refresh(drive).is_err() {

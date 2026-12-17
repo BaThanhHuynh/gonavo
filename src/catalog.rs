@@ -1012,6 +1012,16 @@ impl Catalog {
         }
     }
 
+    pub fn is_meta_stale(&self, id: u64) -> bool {
+        let Some(number) = record_number(id) else {
+            return false;
+        };
+        let word_idx = number / 64;
+        self.stale_meta
+            .get(word_idx)
+            .is_some_and(|word| (word & (1u64 << (number % 64))) != 0)
+    }
+
     pub fn stale_meta_count(&self) -> usize {
         self.stale_meta_count
     }
@@ -1086,29 +1096,15 @@ impl Catalog {
         &self.names[entry.start as usize..entry.start as usize + usize::from(entry.length)]
     }
 
-    fn record_order(&self) -> impl Iterator<Item = usize> + '_ {
-        self.slots
-            .iter()
-            .enumerate()
-            .filter_map(|(number, &slot)| slot.checked_sub(1).map(|head| (number, head)))
-            .flat_map(move |(number, head)| {
-                std::iter::once(head).chain(
-                    self.extra
-                        .get(&(number as u32))
-                        .into_iter()
-                        .flatten()
-                        .copied(),
-                )
-            })
-            .map(|position| position as usize)
-    }
-
     pub fn content_slots(&self, extensions: &[String], limit: usize) -> Vec<Slot> {
-        let mut out = Vec::with_capacity(limit.min(256));
+        if limit == 0 {
+            return Vec::new();
+        }
+        let mut heap: BinaryHeap<Reverse<(u32, Reverse<u32>)>> =
+            BinaryHeap::with_capacity(limit.min(4096) + 1);
         let mut noise_cache = FastU32Map::default();
         let mut ext_buf = [0u8; 10];
-        for position in self.record_order() {
-            let entry = &self.entries[position];
+        for (position, entry) in self.entries.iter().enumerate() {
             if entry.id == FREE || entry.directory {
                 continue;
             }
@@ -1137,15 +1133,38 @@ impl Catalog {
             if !matched {
                 continue;
             }
+            let stale = self.is_meta_stale(entry.id);
+            let modified = self.modified[position];
+            if !stale {
+                let size = self.file_size(position);
+                let max_bytes = if matches!(ext, "docx" | "xlsx" | "pptx") {
+                    crate::content::MAX_OFFICE_BYTES
+                } else {
+                    crate::content::MAX_TEXT_BYTES
+                };
+                if size > max_bytes || (size == 0 && modified > 0) {
+                    continue;
+                }
+            }
+            let sort_key = if stale { u32::MAX } else { modified };
+            let candidate = (sort_key, Reverse(position as u32));
+            if heap.len() == limit && candidate <= heap.peek().unwrap().0 {
+                continue;
+            }
             if self.dir_noise(entry.parent, &mut noise_cache) != 0 {
                 continue;
             }
-            out.push(Slot(position as u32));
-            if out.len() >= limit {
-                break;
+            heap.push(Reverse(candidate));
+            if heap.len() > limit {
+                heap.pop();
             }
         }
-        out
+        let mut selected: Vec<(u32, u32)> = heap
+            .into_iter()
+            .map(|Reverse((key, Reverse(pos)))| (key, pos))
+            .collect();
+        selected.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        selected.into_iter().map(|(_, pos)| Slot(pos)).collect()
     }
 
     fn dir_noise(&self, mut parent: u64, cache: &mut FastU32Map) -> u8 {
@@ -6258,5 +6277,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn content_slots_prioritizes_newest_and_stale_and_skips_oversized_or_empty() {
+        let mut catalog = Catalog::new(1, 0);
+        catalog.insert_link(record_meta(20, 5, true, "Docs", 0, 100));
+        catalog.insert_link(record_meta(31, 20, false, "old.txt", 100, 1_000));
+        catalog.insert_link(record_meta(32, 20, false, "newer.txt", 100, 2_000));
+        catalog.insert_link(record_meta(33, 20, false, "newest.md", 100, 3_000));
+        catalog.insert_link(record_meta(34, 20, false, "empty.txt", 0, 4_000));
+        catalog.insert_link(record_meta(
+            35,
+            20,
+            false,
+            "huge.txt",
+            10 * 1024 * 1024,
+            5_000,
+        ));
+        catalog.insert_link(record_meta(36, 20, false, "fresh.txt", 0, 0));
+        catalog.mark_meta_stale(36);
+
+        let paths: Vec<PathBuf> = catalog
+            .content_slots(&[], 3)
+            .into_iter()
+            .filter_map(|slot| catalog.path("D:\\", slot))
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("D:\\Docs\\fresh.txt"),
+                PathBuf::from("D:\\Docs\\newest.md"),
+                PathBuf::from("D:\\Docs\\newer.txt"),
+            ]
+        );
     }
 }

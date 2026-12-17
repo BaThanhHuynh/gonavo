@@ -6,7 +6,8 @@ use std::env;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 pub const MAX_TEXT_BYTES: u64 = 4 * 1024 * 1024;
@@ -15,9 +16,11 @@ const MAX_XML_ENTRY_BYTES: usize = 6 * 1024 * 1024;
 const MAX_OFFICE_DECOMPRESSED: usize = 12 * 1024 * 1024;
 const MAX_RESULTS: usize = 20;
 const MAX_FALLBACK_FILES: usize = 400;
+const MAX_SCOPED_FILES: usize = 4096;
 const MAX_FALLBACK_DEPTH: usize = 5;
 const MAX_SCOPED_DEPTH: usize = 8;
 const SCAN_BUDGET: Duration = Duration::from_millis(2500);
+const SCAN_WORKERS: usize = 4;
 
 pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "docx", "xlsx", "pptx", "txt", "md", "markdown", "csv", "tsv", "json", "jsonl", "xml", "html",
@@ -186,7 +189,7 @@ fn collect_dir_scoped(
     seen: &mut HashSet<String>,
     out: &mut Vec<PathBuf>,
 ) {
-    if depth > MAX_SCOPED_DEPTH || out.len() >= MAX_FALLBACK_FILES {
+    if depth > MAX_SCOPED_DEPTH || out.len() >= MAX_SCOPED_FILES {
         return;
     }
     if !excluded.is_empty() {
@@ -199,7 +202,7 @@ fn collect_dir_scoped(
         return;
     };
     for entry in entries.flatten() {
-        if out.len() >= MAX_FALLBACK_FILES {
+        if out.len() >= MAX_SCOPED_FILES {
             break;
         }
         let path = entry.path();
@@ -293,37 +296,98 @@ pub fn search_paths(
 pub fn matching_files(
     paths: &[PathBuf],
     query: &ContentQuery,
-    active: impl Fn() -> bool,
+    active: impl Fn() -> bool + Sync,
 ) -> Vec<(PathBuf, String)> {
     if !query.ready() {
         return Vec::new();
     }
     let deadline = Instant::now() + SCAN_BUDGET;
-    let finder = memchr::memmem::Finder::new(query.folded.as_bytes());
-    let mut buffer = Vec::new();
-    let mut lower_buf = Vec::new();
-    let mut results = Vec::new();
-    let mut seen = HashSet::new();
+    let mut unique = Vec::with_capacity(paths.len());
+    let mut seen = HashSet::with_capacity(paths.len());
     for path in paths {
-        if !active() || Instant::now() >= deadline {
-            break;
-        }
-        let key = path.to_string_lossy().to_ascii_lowercase();
-        if !seen.insert(key) {
+        if path.file_name().is_none() || path.parent().is_none() {
             continue;
         }
-        if path.file_name().is_some()
-            && path.parent().is_some()
-            && let Some(snippet) =
-                match_file_with(path, &query.folded, &finder, &mut buffer, &mut lower_buf)
-        {
-            results.push((path.clone(), snippet));
-            if results.len() >= MAX_RESULTS {
-                break;
-            }
+        let key = path.to_string_lossy().to_ascii_lowercase();
+        if seen.insert(key) {
+            unique.push(path);
         }
     }
-    results
+    if unique.is_empty() {
+        return Vec::new();
+    }
+    let finder = memchr::memmem::Finder::new(query.folded.as_bytes());
+    let workers = if unique.len() < 16 {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map(|n| n.get().clamp(1, SCAN_WORKERS))
+            .unwrap_or(2)
+    };
+    if workers == 1 {
+        let mut buffer = Vec::new();
+        let mut lower_buf = Vec::new();
+        let mut results = Vec::new();
+        for path in unique {
+            if !active() || Instant::now() >= deadline {
+                break;
+            }
+            if let Some(snippet) =
+                match_file_with(path, &query.folded, &finder, &mut buffer, &mut lower_buf)
+            {
+                results.push((path.clone(), snippet));
+                if results.len() >= MAX_RESULTS {
+                    break;
+                }
+            }
+        }
+        return results;
+    }
+    let next_idx = AtomicUsize::new(0);
+    let found_count = AtomicUsize::new(0);
+    let collected: Mutex<Vec<(usize, PathBuf, String)>> = Mutex::new(Vec::new());
+    let active_ref = &active;
+    let unique_ref = &unique;
+    let finder_ref = &finder;
+    let folded_ref = &query.folded;
+    let collected_ref = &collected;
+    let next_ref = &next_idx;
+    let found_ref = &found_count;
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(move || {
+                let mut buffer = Vec::new();
+                let mut lower_buf = Vec::new();
+                loop {
+                    if found_ref.load(Ordering::Relaxed) >= MAX_RESULTS
+                        || !active_ref()
+                        || Instant::now() >= deadline
+                    {
+                        break;
+                    }
+                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                    let Some(&path) = unique_ref.get(idx) else {
+                        break;
+                    };
+                    if let Some(snippet) =
+                        match_file_with(path, folded_ref, finder_ref, &mut buffer, &mut lower_buf)
+                    {
+                        found_ref.fetch_add(1, Ordering::Relaxed);
+                        if let Ok(mut guard) = collected_ref.lock() {
+                            guard.push((idx, path.clone(), snippet));
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let mut matched = collected.into_inner().unwrap_or_default();
+    matched.sort_unstable_by_key(|(idx, _, _)| *idx);
+    matched.truncate(MAX_RESULTS);
+    matched
+        .into_iter()
+        .map(|(_, path, snippet)| (path, snippet))
+        .collect()
 }
 
 pub fn match_file(path: &Path, folded_needle: &str, buffer: &mut Vec<u8>) -> Option<String> {
@@ -824,5 +888,34 @@ mod tests {
         let excluded = files_in_excluding(&root, &["rs".to_owned()], &[root.join("src")]);
         let _ = fs::remove_dir_all(&root);
         assert!(excluded.is_empty());
+    }
+
+    #[test]
+    fn matching_files_parallel_preserves_input_priority_order() {
+        let root = std::env::temp_dir().join(format!("gonavo-content-par-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let mut paths = Vec::new();
+        for i in 0..24 {
+            let p = root.join(format!("file_{i:02}.txt"));
+            let body = if i % 4 == 0 {
+                format!("Liquid Glass sample {i}")
+            } else {
+                format!("unrelated content {i}")
+            };
+            fs::write(&p, body).unwrap();
+            paths.push(p);
+        }
+        let query = ContentQuery::parse("in: liquid glass").unwrap();
+        let got: Vec<PathBuf> = matching_files(&paths, &query, || true)
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect();
+        let _ = fs::remove_dir_all(&root);
+        let expected: Vec<PathBuf> = (0..24)
+            .step_by(4)
+            .map(|i| root.join(format!("file_{i:02}.txt")))
+            .collect();
+        assert_eq!(got, expected);
     }
 }
