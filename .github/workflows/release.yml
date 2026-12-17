@@ -135,8 +135,11 @@ jobs:
           ) | Out-File -FilePath "dist\SHA256SUMS.txt" -Encoding ascii
 
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "RELEASE_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
           "RELEASE_SETUP=$setupPath" | Out-File -FilePath $env:GITHUB_ENV -Append
           "RELEASE_PORTABLE=$portablePath" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "RELEASE_PORTABLE_NAME=$portableName" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "RELEASE_PORTABLE_HASH=$portableHash" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Publish GitHub Release
         shell: pwsh
@@ -152,3 +155,39 @@ jobs:
             gh release create $env:RELEASE_TAG $env:RELEASE_SETUP $env:RELEASE_PORTABLE dist\SHA256SUMS.txt --title "Gonavo $env:RELEASE_TAG" --notes-file dist\notes.md
           }
           if ($LASTEXITCODE -ne 0) { throw "Publishing the release failed" }
+
+      - name: Update Scoop manifest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RELEASE_VERSION -match '-') {
+            Write-Host "Skipping Scoop manifest update for pre-release $env:RELEASE_TAG"
+            return
+          }
+          git fetch origin main --depth=1
+          if ($LASTEXITCODE -ne 0) { throw "git fetch origin main failed" }
+          git checkout -B scoop-update origin/main
+          if ($LASTEXITCODE -ne 0) { throw "git checkout origin/main failed" }
+          $manifestPath = "bucket\gonavo.json"
+          if (-not (Test-Path $manifestPath)) {
+            Write-Host "No $manifestPath on main; skipping."
+            return
+          }
+          $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding utf8 | ConvertFrom-Json
+          $manifest.version = $env:RELEASE_VERSION
+          $manifest.architecture.'64bit'.url = "https://github.com/$($env:GITHUB_REPOSITORY)/releases/download/$($env:RELEASE_TAG)/$($env:RELEASE_PORTABLE_NAME)"
+          $manifest.architecture.'64bit'.hash = $env:RELEASE_PORTABLE_HASH
+          $json = ($manifest | ConvertTo-Json -Depth 10) + "`n"
+          [IO.File]::WriteAllText((Join-Path $PWD $manifestPath), $json, [Text.UTF8Encoding]::new($false))
+          git diff --quiet -- $manifestPath
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Scoop manifest already up to date."
+            return
+          }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add $manifestPath
+          git commit -m "Update Scoop manifest for $env:RELEASE_TAG"
+          if ($LASTEXITCODE -ne 0) { throw "git commit failed" }
+          git push origin HEAD:main
+          if ($LASTEXITCODE -ne 0) { throw "git push origin HEAD:main failed" }
