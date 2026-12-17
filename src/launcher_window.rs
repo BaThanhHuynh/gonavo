@@ -2,6 +2,7 @@ use crate::broker;
 use crate::calc;
 use crate::catalog::fold;
 use crate::content;
+use crate::dialog::{self, DialogKind, FileDialog};
 use crate::dict;
 use crate::drag::{self, PendingDrag};
 use crate::fuzzy;
@@ -150,6 +151,9 @@ const PAD: f32 = 12.0;
 const PANEL_RADIUS: f32 = 30.0;
 const FIELD_X: f32 = 38.0;
 const FIELD_SIZE: f32 = 22.0;
+const DIALOG_PILL_X: f32 = 24.0;
+const DIALOG_PILL_H: f32 = 30.0;
+const DIALOG_ICON: f32 = 14.0;
 const CARET_HALF: f32 = 16.0;
 const ICON: f32 = 36.0;
 const CHIP_CENTER: f32 = PANEL_TOP + 33.0;
@@ -307,6 +311,7 @@ struct Morph {
 enum Slot {
     Mode(usize),
     Head,
+    OpenHead,
     Row(usize),
     Cell(usize),
     Rule,
@@ -518,10 +523,13 @@ struct Fonts {
     chip_areas: Vec<D2D_RECT_F>,
     chip_layouts: Vec<IDWriteTextLayout>,
     placeholders: [IDWriteTextLayout; 4],
+    dialog_placeholder: IDWriteTextLayout,
+    dialog_badges: [(IDWriteTextLayout, f32); 3],
     mode_titles: [IDWriteTextLayout; 4],
     keycaps: HashMap<&'static str, (IDWriteTextLayout, f32)>,
     head_web: IDWriteTextLayout,
     head_recent: IDWriteTextLayout,
+    head_open_folders: IDWriteTextLayout,
     family: Vec<u16>,
 }
 
@@ -625,6 +633,8 @@ struct Ui {
     unavailable: Cell<bool>,
     pending_drag: RefCell<Option<PendingDrag>>,
     dragging: Cell<bool>,
+    active_dialog: RefCell<Option<FileDialog>>,
+    explorer_folders: RefCell<Vec<Candidate>>,
     trace: RefCell<Option<File>>,
 }
 
@@ -819,6 +829,8 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         unavailable: Cell::new(false),
         pending_drag: RefCell::new(None),
         dragging: Cell::new(false),
+        active_dialog: RefCell::new(None),
+        explorer_folders: RefCell::new(Vec::new()),
         trace: RefCell::new(trace),
     });
     let class = wide(CLASS);
@@ -1166,6 +1178,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
                 return 0;
             }
             if matches!(ui.presence.get(), Presence::Open | Presence::Opening(_)) {
+                if let Some(dlg) = ui.active_dialog.borrow().clone() {
+                    dialog::focus_dialog(&dlg);
+                }
                 ui.hide();
             } else {
                 ui.show(true);
@@ -1443,12 +1458,54 @@ impl Fonts {
             let centered = unsafe { factory.CreateTextLayout(&units, &keycap, width, 20.0) }?;
             keycaps.insert(label, (centered, width));
         }
+        let dialog_badge_format = unsafe {
+            factory.CreateTextFormat(
+                PCWSTR(family.as_ptr()),
+                None,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                13.5,
+                PCWSTR(locale.as_ptr()),
+            )
+        }?;
+        unsafe {
+            dialog_badge_format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            dialog_badge_format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        }
+        let make_badge = |label: &str| -> windows::core::Result<(IDWriteTextLayout, f32)> {
+            let units = utf16(label);
+            let measure = unsafe {
+                factory.CreateTextLayout(&units, &dialog_badge_format, 240.0, DIALOG_PILL_H)
+            }?;
+            let tw = text_width(&measure)?;
+            let layout = unsafe {
+                factory.CreateTextLayout(&units, &dialog_badge_format, tw + 4.0, DIALOG_PILL_H)
+            }?;
+            Ok((layout, 10.0 + DIALOG_ICON + 6.0 + tw + 11.0))
+        };
+        let dialog_badges = [
+            make_badge(text.dialog_open)?,
+            make_badge(text.dialog_save)?,
+            make_badge(text.dialog_folder)?,
+        ];
+        let dialog_placeholder = unsafe {
+            factory.CreateTextLayout(&utf16(text.dialog_placeholder), &field, field_width, BAR)
+        }?;
         let head_width = WIDTH - PAD * 2.0 - 20.0;
         let head_web = unsafe {
             factory.CreateTextLayout(&utf16(text.head_web), &head, head_width, HEAD - 8.0)
         }?;
         let head_recent = unsafe {
             factory.CreateTextLayout(&utf16(text.head_recent), &head, head_width, HEAD - 8.0)
+        }?;
+        let head_open_folders = unsafe {
+            factory.CreateTextLayout(
+                &utf16(text.head_open_folders),
+                &head,
+                head_width,
+                HEAD - 8.0,
+            )
         }?;
         Ok(Self {
             field,
@@ -1465,10 +1522,13 @@ impl Fonts {
             chip_areas,
             chip_layouts,
             placeholders,
+            dialog_placeholder,
+            dialog_badges,
             mode_titles,
             keycaps,
             head_web,
             head_recent,
+            head_open_folders,
             factory,
             family,
         })
@@ -1544,9 +1604,13 @@ impl Ui {
     }
 
     fn place(&self) {
-        let mut cursor = POINT::default();
-        unsafe { GetCursorPos(&mut cursor) };
-        let monitor = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY) };
+        let monitor = if let Some(dlg) = self.active_dialog.borrow().as_ref() {
+            unsafe { MonitorFromWindow(dlg.hwnd as HWND, MONITOR_DEFAULTTONEAREST) }
+        } else {
+            let mut cursor = POINT::default();
+            unsafe { GetCursorPos(&mut cursor) };
+            unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY) }
+        };
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -2196,9 +2260,56 @@ impl Ui {
         });
     }
 
+    fn dialog_kind(&self) -> Option<DialogKind> {
+        self.active_dialog.borrow().as_ref().map(|d| d.kind)
+    }
+
+    fn dialog_pill_rect(&self) -> Option<D2D_RECT_F> {
+        let kind = self.dialog_kind()?;
+        let width = self.fonts.borrow().dialog_badges[dialog_badge_index(kind)].1;
+        Some(rect(
+            DIALOG_PILL_X,
+            (BAR - DIALOG_PILL_H) / 2.0,
+            width,
+            DIALOG_PILL_H,
+        ))
+    }
+
+    fn field_left(&self) -> f32 {
+        self.dialog_pill_rect()
+            .map_or(FIELD_X, |pill| pill.right + 12.0)
+    }
+
+    fn leave_dialog(&self) {
+        if self.active_dialog.borrow_mut().take().is_some() {
+            self.explorer_folders.borrow_mut().clear();
+            self.needs_full.set(true);
+            self.enter(Mode::Search);
+        }
+    }
+
     fn show(&self, select: bool) {
         let hwnd = self.hwnd.get();
         unsafe { KillTimer(hwnd, IDLE_TRIM_TIMER) };
+        let was_hidden = unsafe { IsWindowVisible(hwnd) } == 0;
+        if was_hidden {
+            let detected = if self.settings.borrow().dialog_switch {
+                dialog::detect_foreground()
+            } else {
+                None
+            };
+            if let Some(dlg) = detected {
+                let folders: Vec<Candidate> = dialog::open_explorer_folders()
+                    .into_iter()
+                    .filter_map(|path| launcher::from_path_kind(path, true))
+                    .collect();
+                self.active_dialog.replace(Some(dlg));
+                self.explorer_folders.replace(folders);
+            } else {
+                self.active_dialog.borrow_mut().take();
+                self.explorer_folders.borrow_mut().clear();
+            }
+        }
         self.maybe_refresh_apps();
         self.maybe_refresh_bookmarks();
         self.custom_sites.replace(web::load_custom_sites());
@@ -2217,7 +2328,7 @@ impl Ui {
         self.place();
         let mut after = RECT::default();
         unsafe { GetWindowRect(hwnd, &mut after) };
-        if unsafe { IsWindowVisible(hwnd) } == 0 {
+        if was_hidden {
             self.sheet.set(None);
             if uses_lens(next_theme) {
                 if !self.capture_backdrop() {
@@ -2237,21 +2348,27 @@ impl Ui {
         self.last_ime.set(None);
         self.needs_full.set(true);
         self.presence.set(Presence::Opening(Instant::now()));
+        let in_dialog = self.active_dialog.borrow().is_some();
         unsafe {
             ShowWindow(hwnd, SW_SHOW);
             SetForegroundWindow(hwnd);
             SetFocus(self.edit.get());
-            if select {
+            if in_dialog {
+                SetWindowTextW(self.edit.get(), wide("").as_ptr());
+            } else if select {
                 SendMessageW(self.edit.get(), EM_SETSEL, 0, -1);
             }
             SetTimer(hwnd, CARET_TIMER, 530, None);
         }
         self.caret_on.set(true);
         self.sync_field();
-        if self.mode.get() != Mode::Search || self.slots.borrow().is_empty() {
+        if in_dialog {
+            self.enter(Mode::Files);
+        } else if self.mode.get() != Mode::Search || self.slots.borrow().is_empty() {
             self.enter(Mode::Search);
         }
-        self.auto_selected.set(select && self.field_has_selection());
+        self.auto_selected
+            .set(!in_dialog && select && self.field_has_selection());
         self.live_failures.set(0);
         if !self.start_live() {
             self.retry_live();
@@ -2273,6 +2390,10 @@ impl Ui {
         self.cancel_pending_drag();
         if matches!(self.presence.get(), Presence::Hidden | Presence::Closing(_)) {
             return;
+        }
+        if self.active_dialog.borrow_mut().take().is_some() {
+            self.explorer_folders.borrow_mut().clear();
+            self.mode.set(Mode::Search);
         }
         unsafe {
             KillTimer(self.hwnd.get(), CARET_TIMER);
@@ -2320,6 +2441,10 @@ impl Ui {
     fn hide_immediately(&self) {
         self.cancel_pending_drag();
         self.stop_animation();
+        if self.active_dialog.borrow_mut().take().is_some() {
+            self.explorer_folders.borrow_mut().clear();
+            self.mode.set(Mode::Search);
+        }
         let hwnd = self.hwnd.get();
         unsafe {
             KillTimer(hwnd, CARET_TIMER);
@@ -2375,6 +2500,12 @@ impl Ui {
         self.last_selected.set(None);
         self.last_pressed_slots.borrow_mut().clear();
         self.recent.borrow_mut().take();
+        self.active_dialog.borrow_mut().take();
+        {
+            let mut folders = self.explorer_folders.borrow_mut();
+            folders.clear();
+            folders.shrink_to_fit();
+        }
         {
             let mut bookmarks = self.bookmarks.borrow_mut();
             bookmarks.clear();
@@ -2627,6 +2758,10 @@ impl Ui {
     }
 
     fn set_mode(&self, index: usize) {
+        if self.active_dialog.borrow_mut().take().is_some() {
+            self.explorer_folders.borrow_mut().clear();
+            self.needs_full.set(true);
+        }
         let mode = match index {
             0 => Mode::Apps,
             1 => Mode::Files,
@@ -2756,6 +2891,17 @@ impl Ui {
                         drop(settings);
                         let usage = self.usage.borrow();
                         if self.mode.get() == Mode::Files {
+                            if self.active_dialog.borrow().is_some() {
+                                for folder in self.explorer_folders.borrow().iter() {
+                                    let key = folder.target.to_string_lossy().to_lowercase();
+                                    if !files
+                                        .iter()
+                                        .any(|f| f.target.to_string_lossy().to_lowercase() == key)
+                                    {
+                                        files.push(folder.clone());
+                                    }
+                                }
+                            }
                             launcher::ranked_with(&job.query, files.iter(), &learned, &usage)
                         } else {
                             launcher::ranked_with(
@@ -2941,26 +3087,59 @@ impl Ui {
                 }
             }
             (Mode::Files, true) => {
+                let in_dialog = self.active_dialog.borrow().is_some();
+                let mut open_seen = std::collections::HashSet::new();
+                if in_dialog {
+                    let open_folders: Vec<Candidate> = self
+                        .explorer_folders
+                        .borrow()
+                        .iter()
+                        .filter(|item| allowed(item))
+                        .cloned()
+                        .collect();
+                    if !open_folders.is_empty() {
+                        slots.push((Slot::OpenHead, rect(PAD, y, width, HEAD)));
+                        y += HEAD;
+                        for folder in open_folders {
+                            open_seen.insert(folder.target.to_string_lossy().to_lowercase());
+                            let index = items.len();
+                            items.push(folder);
+                            slots.push((Slot::Row(index), rect(PAD, y, width, ROW)));
+                            y += ROW;
+                        }
+                    }
+                }
+                let mut recent_items = Vec::new();
                 match self.recent.borrow().as_ref() {
                     Some((_, recent)) => {
-                        items = recent
+                        recent_items = recent
                             .iter()
-                            .filter(|item| allowed(item))
+                            .filter(|item| {
+                                allowed(item)
+                                    && !open_seen
+                                        .contains(&item.target.to_string_lossy().to_lowercase())
+                            })
                             .cloned()
                             .collect();
-                        if items.is_empty() {
+                        if items.is_empty() && recent_items.is_empty() {
                             message = text.no_recent.to_owned();
                         }
                     }
-                    None => message = text.loading_recent.to_owned(),
+                    None => {
+                        if items.is_empty() {
+                            message = text.loading_recent.to_owned();
+                        }
+                    }
                 }
-                if !items.is_empty() {
+                if !recent_items.is_empty() {
                     slots.push((Slot::Head, rect(PAD, y, width, HEAD)));
                     y += HEAD;
-                }
-                for index in 0..items.len() {
-                    slots.push((Slot::Row(index), rect(PAD, y, width, ROW)));
-                    y += ROW;
+                    for item in recent_items {
+                        let index = items.len();
+                        items.push(item);
+                        slots.push((Slot::Row(index), rect(PAD, y, width, ROW)));
+                        y += ROW;
+                    }
                 }
             }
             _ => {
@@ -3625,6 +3804,14 @@ impl Ui {
         let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
         match key {
             VK_BACK if control && !composing(self.edit.get()) => self.delete_word(),
+            VK_BACK
+                if !control
+                    && !composing(self.edit.get())
+                    && self.field.borrow().text.is_empty()
+                    && self.active_dialog.borrow().is_some() =>
+            {
+                self.leave_dialog();
+            }
             0x31..=0x34 if control => self.set_mode((key - 0x31) as usize),
             VK_OEM_COMMA if control => self.open_settings(false),
             0x43 if control && shift => {
@@ -3672,6 +3859,9 @@ impl Ui {
             VK_ESCAPE => {
                 if !self.field.borrow().text.is_empty() {
                     unsafe { SetWindowTextW(self.edit.get(), wide("").as_ptr()) };
+                } else if let Some(dlg) = self.active_dialog.borrow().clone() {
+                    dialog::focus_dialog(&dlg);
+                    self.hide();
                 } else if self.mode.get() != Mode::Search {
                     self.enter(Mode::Search);
                 } else {
@@ -3713,6 +3903,23 @@ impl Ui {
                     return;
                 }
                 let query = self.items_query.borrow().clone();
+                if let Some(dlg) = self.active_dialog.borrow().clone()
+                    && matches!(item.kind, Kind::File | Kind::Directory)
+                    && let Some(path) = launcher::file_location(&item)
+                {
+                    if !query.trim().is_empty() {
+                        self.learned.borrow_mut().add(&query, &item.target);
+                        let target = item.target.clone();
+                        thread::spawn(move || usage::record_learned(&query, &target));
+                    }
+                    let is_dir = item.kind == Kind::Directory;
+                    dialog::focus_dialog(&dlg);
+                    self.hide_immediately();
+                    thread::spawn(move || {
+                        dialog::apply(&dlg, &path, is_dir, false);
+                    });
+                    return;
+                }
                 let confirm_actions = self.settings.borrow().confirm_actions;
                 if open_target(self.hwnd.get(), &item, self.lang.get(), confirm_actions) {
                     if item.kind == Kind::Application {
@@ -3748,6 +3955,23 @@ impl Ui {
         let Some(path) = launcher::file_location(&item) else {
             return;
         };
+        if let Some(dlg) = self.active_dialog.borrow().clone()
+            && matches!(item.kind, Kind::File | Kind::Directory)
+        {
+            let query = self.items_query.borrow().clone();
+            if !query.trim().is_empty() {
+                self.learned.borrow_mut().add(&query, &item.target);
+                let target = item.target.clone();
+                thread::spawn(move || usage::record_learned(&query, &target));
+            }
+            let is_dir = item.kind == Kind::Directory;
+            dialog::focus_dialog(&dlg);
+            self.hide_immediately();
+            thread::spawn(move || {
+                dialog::apply(&dlg, &path, is_dir, true);
+            });
+            return;
+        }
         if reveal_target(self.hwnd.get(), &path) {
             self.hide();
         }
@@ -4066,6 +4290,7 @@ impl Ui {
         if let Some(index) = self.row_at(position) {
             self.hold(Press::Slot(index));
             if !self.searching.get()
+                && self.active_dialog.borrow().is_none()
                 && let Some(path) = self
                     .item_at(index)
                     .and_then(|item| drag::draggable_path(&item))
@@ -4086,6 +4311,15 @@ impl Ui {
             return;
         }
         let (x, y) = self.dip(position);
+        if let Some(pill) = self.dialog_pill_rect()
+            && x >= pill.left
+            && x <= pill.right
+            && y >= pill.top
+            && y <= pill.bottom
+        {
+            self.leave_dialog();
+            return;
+        }
         if self.on_settings_button(x, y) {
             self.hold(Press::Gear);
             self.settings_hover.set(false);
@@ -4406,17 +4640,13 @@ impl Ui {
         let (dirty_px, list_dirty_dip) = match dirty {
             Dirty::Full => (None, None),
             Dirty::Caret => {
+                let left = self.field_left();
                 let right_limit = if self.settings_button_visible() {
                     WIDTH - 58.0
                 } else {
                     WIDTH - FIELD_X + 4.0
                 };
-                let band = rect(
-                    FIELD_X - 4.0,
-                    16.0,
-                    right_limit - (FIELD_X - 4.0),
-                    BAR - 32.0,
-                );
+                let band = rect(left - 4.0, 16.0, right_limit - (left - 4.0), BAR - 32.0);
                 (Some(dip_to_surface_rect(band, scale)), None)
             }
             Dirty::Gear => {
@@ -4683,12 +4913,46 @@ impl Ui {
         Ok(())
     }
 
+    fn draw_dialog_pill(&self, painter: &Painter, kind: DialogKind) -> windows::core::Result<()> {
+        let Some(pill) = self.dialog_pill_rect() else {
+            return Ok(());
+        };
+        let fonts = self.fonts.borrow();
+        let theme = painter.theme;
+        let radius = DIALOG_PILL_H / 2.0;
+        let (fill, border, ink) = dialog_pill_colors(theme);
+        painter.round(pill, radius, fill)?;
+        painter.outline(pill, radius, border, 1.0);
+        painter.symbol(
+            Symbol::Folder,
+            pill.left + 10.0 + DIALOG_ICON / 2.0,
+            BAR / 2.0,
+            DIALOG_ICON,
+            ink,
+        )?;
+        let idx = dialog_badge_index(kind);
+        painter.text(
+            &fonts.dialog_badges[idx].0,
+            pill.left + 10.0 + DIALOG_ICON + 6.0,
+            pill.top - 0.5,
+            ink,
+        )?;
+        Ok(())
+    }
+
     fn draw_field(&self, painter: &Painter, draw_gear: bool) -> windows::core::Result<()> {
         let fonts = self.fonts.borrow();
         let field = self.field.borrow();
         let theme = painter.theme;
-        let left = FIELD_X;
-        let width = WIDTH - FIELD_X * 2.0;
+        let dialog_kind = self.dialog_kind();
+        let left = self.field_left();
+        let right = WIDTH - FIELD_X;
+        let width = (right - left).max(40.0);
+        if draw_gear && let Some(kind) = dialog_kind {
+            drop(fonts);
+            self.draw_dialog_pill(painter, kind)?;
+        }
+        let fonts = self.fonts.borrow();
         let focused = unsafe { GetFocus() } == self.edit.get();
         let caret_top = BAR / 2.0 - CARET_HALF;
         let caret_color = if theme.high_contrast {
@@ -4707,18 +4971,22 @@ impl Ui {
                     caret_color,
                 )?;
             }
-            let placeholder_idx = match self.mode.get() {
-                Mode::Search => 0,
-                Mode::Apps => 1,
-                Mode::Files => 2,
-                Mode::Actions => 3,
-            };
-            painter.text(
-                &fonts.placeholders[placeholder_idx],
-                left,
-                0.0,
-                theme.placeholder,
-            )?;
+            if dialog_kind.is_some() {
+                painter.text(&fonts.dialog_placeholder, left, 0.0, theme.placeholder)?;
+            } else {
+                let placeholder_idx = match self.mode.get() {
+                    Mode::Search => 0,
+                    Mode::Apps => 1,
+                    Mode::Files => 2,
+                    Mode::Actions => 3,
+                };
+                painter.text(
+                    &fonts.placeholders[placeholder_idx],
+                    left,
+                    0.0,
+                    theme.placeholder,
+                )?;
+            }
             if draw_gear {
                 self.draw_gear(painter)?;
             }
@@ -5182,6 +5450,14 @@ impl Ui {
             let saved = painter.zoom(area, self.press_scale(Press::Slot(position)));
             match *slot {
                 Slot::Mode(index) => self.draw_mode(painter, index, area)?,
+                Slot::OpenHead => {
+                    painter.text(
+                        &fonts.head_open_folders,
+                        area.left + 10.0,
+                        area.top + 8.0,
+                        theme.muted,
+                    )?;
+                }
                 Slot::Head => match slots.get(position + 1) {
                     Some((Slot::Row(next), _)) if self.mode.get() == Mode::Actions => {
                         let heading = items.get(*next).map_or("", |item| item.detail.as_str());
@@ -5758,6 +6034,44 @@ fn position_x(layout: &IDWriteTextLayout, position: usize) -> windows::core::Res
     let mut metrics = DWRITE_HIT_TEST_METRICS::default();
     unsafe { layout.HitTestTextPosition(position as u32, false, &mut x, &mut y, &mut metrics) }?;
     Ok(x)
+}
+
+fn dialog_badge_index(kind: DialogKind) -> usize {
+    match kind {
+        DialogKind::Open => 0,
+        DialogKind::Save => 1,
+        DialogKind::Folder => 2,
+    }
+}
+
+fn dialog_pill_colors(theme: Theme) -> (D2D1_COLOR_F, D2D1_COLOR_F, D2D1_COLOR_F) {
+    if theme.high_contrast {
+        (theme.selection, theme.selected_text, theme.selected_text)
+    } else if theme.dark {
+        (
+            D2D1_COLOR_F {
+                a: 0.22,
+                ..theme.accent
+            },
+            D2D1_COLOR_F {
+                a: 0.45,
+                ..theme.accent
+            },
+            color(0.48, 0.78, 1.0, 1.0),
+        )
+    } else {
+        (
+            D2D1_COLOR_F {
+                a: 0.13,
+                ..theme.accent
+            },
+            D2D1_COLOR_F {
+                a: 0.30,
+                ..theme.accent
+            },
+            theme.accent,
+        )
+    }
 }
 
 fn text_width(layout: &IDWriteTextLayout) -> windows::core::Result<f32> {
@@ -6800,6 +7114,39 @@ mod tests {
     }
 
     #[test]
+    fn dialog_badge_and_placeholder_fit_in_every_language() {
+        let languages = [
+            super::Language::En,
+            super::Language::Vi,
+            super::Language::ZhCn,
+            super::Language::Ja,
+            super::Language::Ru,
+            super::Language::Ko,
+            super::Language::Es,
+            super::Language::Fr,
+            super::Language::De,
+        ];
+        for lang in languages {
+            let fonts = super::Fonts::new(lang).unwrap();
+            let ph_w = super::text_width(&fonts.dialog_placeholder).unwrap();
+            for kind in [
+                super::DialogKind::Open,
+                super::DialogKind::Save,
+                super::DialogKind::Folder,
+            ] {
+                let idx = super::dialog_badge_index(kind);
+                let pill_w = fonts.dialog_badges[idx].1;
+                let left = super::DIALOG_PILL_X + pill_w + 12.0;
+                assert!(
+                    left + ph_w <= super::WIDTH - 58.0,
+                    "dialog badge + placeholder overflow in {lang:?} ({kind:?}): left={left:.1} ph_w={ph_w:.1} > {:.1}",
+                    super::WIDTH - 58.0
+                );
+            }
+        }
+    }
+
+    #[test]
     fn launcher_ui_renders_every_theme_and_layout_cleanly() {
         use windows::Win32::Foundation::HMODULE;
         use windows::Win32::Graphics::Direct2D::{
@@ -7193,6 +7540,110 @@ mod tests {
                 );
                 if style_name == "standard_dark" && lang_name == "vi" {
                     render_frame("launcher_standard_dark_vi_modes.bmp", true);
+                }
+                if matches!(style_name, "liquid_dark" | "liquid_light") && lang_name == "vi" {
+                    unsafe {
+                        dc.BeginDraw();
+                        dc.Clear(Some(&if theme.dark {
+                            super::color(0.11, 0.14, 0.22, 1.0)
+                        } else {
+                            super::color(0.84, 0.89, 0.96, 1.0)
+                        }));
+                        dc.SetTextAntialiasMode(super::D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                    }
+                    let painter = super::Painter::new(&dc, theme).unwrap();
+                    let bar = super::rect(0.0, 0.0, super::WIDTH, super::BAR);
+                    let fill = painter
+                        .gradient(
+                            (0.0, 0.0),
+                            (0.0, super::BAR),
+                            &[(0.0, theme.bar_top), (1.0, theme.bar_bottom)],
+                        )
+                        .unwrap();
+                    painter.round_with(bar, super::BAR / 2.0, &fill);
+                    let idx = super::dialog_badge_index(super::DialogKind::Save);
+                    let pill_w = fonts.dialog_badges[idx].1;
+                    let pill = super::rect(
+                        super::DIALOG_PILL_X,
+                        (super::BAR - super::DIALOG_PILL_H) / 2.0,
+                        pill_w,
+                        super::DIALOG_PILL_H,
+                    );
+                    let (p_fill, p_border, p_ink) = super::dialog_pill_colors(theme);
+                    painter
+                        .round(pill, super::DIALOG_PILL_H / 2.0, p_fill)
+                        .unwrap();
+                    painter.outline(pill, super::DIALOG_PILL_H / 2.0, p_border, 1.0);
+                    painter
+                        .symbol(
+                            super::Symbol::Folder,
+                            pill.left + 10.0 + super::DIALOG_ICON / 2.0,
+                            super::BAR / 2.0,
+                            super::DIALOG_ICON,
+                            p_ink,
+                        )
+                        .unwrap();
+                    painter
+                        .text(
+                            &fonts.dialog_badges[idx].0,
+                            pill.left + 10.0 + super::DIALOG_ICON + 6.0,
+                            pill.top - 0.5,
+                            p_ink,
+                        )
+                        .unwrap();
+                    painter
+                        .text(
+                            &fonts.dialog_placeholder,
+                            pill.right + 12.0,
+                            0.0,
+                            theme.placeholder,
+                        )
+                        .unwrap();
+                    painter
+                        .symbol(
+                            super::Symbol::Gear,
+                            super::WIDTH - 38.0,
+                            super::BAR / 2.0,
+                            super::GEAR_SIZE,
+                            theme.muted,
+                        )
+                        .unwrap();
+                    let panel_bottom = super::PANEL_TOP + 220.0;
+                    let sheet = super::rect(
+                        0.0,
+                        super::PANEL_TOP,
+                        super::WIDTH,
+                        panel_bottom - super::PANEL_TOP,
+                    );
+                    painter
+                        .round(sheet, super::PANEL_RADIUS, theme.panel)
+                        .unwrap();
+                    painter
+                        .text(
+                            &fonts.head_open_folders,
+                            super::PAD + 10.0,
+                            super::PANEL_TOP + 60.0,
+                            theme.muted,
+                        )
+                        .unwrap();
+                    unsafe { dc.EndDraw(None, None) }.unwrap();
+                    unsafe { stage.CopyFromBitmap(None, &target, None) }.unwrap();
+                    let mapped = unsafe { stage.Map(D2D1_MAP_OPTIONS_READ) }.unwrap();
+                    let mut bgra = Vec::with_capacity((px_w * px_h * 4) as usize);
+                    for row in 0..px_h {
+                        let ptr = unsafe { mapped.bits.add((row * mapped.pitch) as usize) };
+                        let slice = unsafe { std::slice::from_raw_parts(ptr, (px_w * 4) as usize) };
+                        bgra.extend_from_slice(slice);
+                    }
+                    unsafe { stage.Unmap() }.unwrap();
+                    if let Some(dir) = &snapshot_dir {
+                        write_bmp(
+                            &dir.join(format!("launcher_{style_name}_dialog_vi.bmp")),
+                            px_w as i32,
+                            px_h as i32,
+                            &bgra,
+                        );
+                    }
                 }
             }
         }

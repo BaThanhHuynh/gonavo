@@ -116,6 +116,7 @@ pub struct Settings {
     pub excluded: String,
     pub web_suggestions: bool,
     pub dictionary: bool,
+    pub dialog_switch: bool,
     pub update_check: bool,
     pub confirm_actions: bool,
     pub language: LanguageSetting,
@@ -132,6 +133,7 @@ impl Default for Settings {
             excluded: String::new(),
             web_suggestions: true,
             dictionary: true,
+            dialog_switch: true,
             update_check: true,
             confirm_actions: true,
             language: LanguageSetting::Auto,
@@ -175,6 +177,9 @@ impl Settings {
                 }
                 "dictionary" => {
                     settings.dictionary = value != "0" && !value.eq_ignore_ascii_case("false");
+                }
+                "dialog_switch" => {
+                    settings.dialog_switch = value != "0" && !value.eq_ignore_ascii_case("false");
                 }
                 "update_check" => {
                     settings.update_check = value != "0" && !value.eq_ignore_ascii_case("false");
@@ -225,11 +230,12 @@ impl Settings {
 
     pub fn render(&self) -> String {
         format!(
-            "hotkey={}\nexcluded={}\nweb_suggestions={}\ndictionary={}\nupdate_check={}\nconfirm_actions={}\nlanguage={}\ntheme={}\nglass_style={}\nglass_tint={}\nlive_glass={}\n",
+            "hotkey={}\nexcluded={}\nweb_suggestions={}\ndictionary={}\ndialog_switch={}\nupdate_check={}\nconfirm_actions={}\nlanguage={}\ntheme={}\nglass_style={}\nglass_tint={}\nlive_glass={}\n",
             self.hotkey,
             self.excluded,
             if self.web_suggestions { 1 } else { 0 },
             if self.dictionary { 1 } else { 0 },
+            if self.dialog_switch { 1 } else { 0 },
             if self.update_check { 1 } else { 0 },
             if self.confirm_actions { 1 } else { 0 },
             self.language.code(),
@@ -261,6 +267,7 @@ impl Settings {
         let flag = match name {
             "web-suggestions" => &mut self.web_suggestions,
             "dictionary" => &mut self.dictionary,
+            "dialog-switch" => &mut self.dialog_switch,
             "update-check" => &mut self.update_check,
             _ => return false,
         };
@@ -373,6 +380,7 @@ mod tests {
         assert_eq!(settings.hotkey, "Alt+Space");
         assert!(settings.searches(std::path::Path::new(r"C:\Windows")));
         assert!(settings.web_suggestions);
+        assert!(settings.dialog_switch);
         assert!(settings.update_check);
         assert!(settings.confirm_actions);
         assert_eq!(settings.theme_mode, ThemeMode::Auto);
@@ -387,6 +395,7 @@ mod tests {
             excluded: "EF".to_owned(),
             web_suggestions: false,
             dictionary: false,
+            dialog_switch: false,
             update_check: false,
             confirm_actions: false,
             language: LanguageSetting::Fixed(Language::Ja),
@@ -444,12 +453,16 @@ mod tests {
         let mut settings = Settings::default();
         assert!(settings.set_feature("web-suggestions", false));
         assert!(settings.set_feature("dictionary", false));
+        assert!(settings.set_feature("dialog-switch", false));
         assert!(settings.set_feature("update-check", false));
         assert!(!settings.web_suggestions);
         assert!(!settings.dictionary);
+        assert!(!settings.dialog_switch);
         assert!(!settings.update_check);
         assert!(settings.set_feature("dictionary", true));
         assert!(settings.dictionary);
+        assert!(settings.set_feature("dialog-switch", true));
+        assert!(settings.dialog_switch);
         assert!(settings.set_feature("update-check", true));
         assert!(settings.update_check);
         assert!(!settings.set_feature("web_suggestions", true));

@@ -2,6 +2,80 @@
 
 Each version starts with a short summary, followed by a list of changes, written in every interface language: Vietnamese, English, Simplified Chinese, Japanese, Russian, Korean, Spanish, French and German. Gonavo shows the section that matches its interface language in Settings > Updates, and the release workflow publishes the same section on GitHub Releases.
 
+## v0.2.53
+
+### Tiếng Việt
+
+Thêm tính năng chuyển nhanh (Quick Switch) ngay trong hộp thoại Mở, Lưu và Chọn thư mục của các ứng dụng Windows, tự hiện các thư mục File Explorer đang mở mà không cần tiêm DLL hay chạy tiến trình hook nền.
+
+- Khi nhấn phím tắt Gonavo lúc một hộp thoại Mở, Lưu hoặc Chọn thư mục đang hoạt động, Gonavo tự chuyển sang chế độ tìm tệp/thư mục kèm nhãn trạng thái (`Mở`, `Lưu`, `Thư mục`) và liệt kê trước các thẻ File Explorer đang mở (xếp theo cửa sổ mới dùng nhất).
+- Nhấn `Enter` để nhảy hộp thoại tới thư mục hoặc chọn trực tiếp tệp trong hộp thoại Mở; trong hộp thoại Lưu, chọn tệp hay thư mục đều chỉ nhảy tới thư mục đó và giữ nguyên tên tệp bạn đã gõ (không ghi đè nhầm). Nhấn `Ctrl+Enter` để nhảy tới thư mục chứa tệp, `Backspace` khi ô tìm trống để quay lại tìm kiếm đầy đủ.
+- Hỗ trợ đường dẫn tiếng Việt Unicode đầy đủ không chạm vào bộ nhớ tạm, giữ 0% CPU và không tăng RAM nền khi rảnh; thêm công tắc bật/tắt trong Cài đặt > Tìm kiếm và lệnh `gonavo enable/disable dialog-switch`.
+
+### English
+
+Added Quick Switch for Windows Open, Save and Select Folder dialogs, showing your currently open File Explorer folders on demand with zero DLL injection or background hook processes.
+
+- Pressing the Gonavo shortcut while a standard Windows Open, Save or Select Folder dialog is active opens file search with a dialog badge (`Open`, `Save`, `Folder`) and lists your open File Explorer tabs first, ordered by most recently used window.
+- Press `Enter` to jump the dialog to a folder or pick a file directly in Open dialogs; in Save dialogs, picking either a folder or a file jumps safely to that folder while preserving your typed filename. Press `Ctrl+Enter` to jump to a file's parent folder, or `Backspace` on an empty box to return to full search.
+- Supports full Unicode paths without touching the clipboard, adds zero idle CPU or memory overhead, and can be toggled in Settings > Search or via `gonavo enable/disable dialog-switch`.
+
+### 简体中文
+
+新增 Windows 打开、保存与选择文件夹对话框快捷切换功能（Quick Switch），按需列出当前已打开的资源管理器文件夹，无需 DLL 注入或常驻 Hook 进程。
+
+- 当“打开”、“保存”或“选择文件夹”对话框处于前台时，按下 Gonavo 快捷键即可进入带状态标签（`打开`、`保存`、`文件夹`）的文件搜索模式，并优先列出最近使用的资源管理器标签页路径。
+- 按 `Enter` 跳转到目标文件夹或在打开对话框中直接选中文件；在保存对话框中选择文件或文件夹只会跳转到对应目录并完整保留已输入的文件名，避免误覆盖。按 `Ctrl+Enter` 跳转到文件所在目录，搜索框为空时按 `Backspace` 可切回普通搜索。
+- 完整支持 Unicode 路径且不占用剪贴板，空闲时零额外 CPU 与内存占用；可在设置 > 搜索或通过 `gonavo enable/disable dialog-switch` 开关。
+
+### 日本語
+
+Windows の「開く」「保存」「フォルダーの選択」ダイアログで使えるクイック切替（Quick Switch）を追加しました。DLL インジェクションや常駐フックを使わず、開いているエクスプローラーのフォルダーへ素早く移動できます。
+
+- 標準のファイルダイアログがアクティブな状態で Gonavo のショートカットを押すと、ダイアログバッジ（`開く`・`保存`・`フォルダー`）付きでファイル検索が開き、開いているエクスプローラーのタブを最近使った順に表示します。
+- `Enter` でフォルダーへ移動または「開く」ダイアログでファイルを直接選択できます。「保存」ダイアログではファイルを選んでも上書きせず親フォルダーへ移動し、入力済みのファイル名を保持します。`Ctrl+Enter` でファイルの親フォルダーへ移動、空欄で `Backspace` を押すと通常検索へ戻ります。
+- クリップボードを使わずに Unicode パスへ完全対応し、待機時の CPU・メモリ負荷は増えません。設定 > 検索 または `gonavo enable/disable dialog-switch` で切り替えられます。
+
+### Русский
+
+Добавлен быстрый переход (Quick Switch) в стандартных окнах Windows «Открыть», «Сохранить» и «Выбор папки» со списком открытых вкладок Проводника без внедрения DLL и фоновых хуков.
+
+- При нажатии горячей клавиши Gonavo поверх диалога файла открывается поиск файлов с меткой режима (`Открыть`, `Сохранить`, `Папка`), а вверху сразу показаны открытые папки Проводника в порядке последнего использования.
+- Клавиша `Enter` переводит диалог в выбранную папку или сразу выбирает файл в окне «Открыть»; в окне «Сохранить» выбор файла безопасно переходит в его папку с сохранением введённого имени файла. `Ctrl+Enter` переходит в папку файла, а `Backspace` при пустом поле возвращает обычный поиск.
+- Полная поддержка Unicode-путей без использования буфера обмена и нулевая нагрузка в простое; переключатель добавлен в Настройки > Поиск и в `gonavo enable/disable dialog-switch`.
+
+### 한국어
+
+Windows 열기, 저장, 폴더 선택 대화 상자에서 바로 경로를 바꾸고 파일을 고르는 빠른 전환(Quick Switch) 기능을 추가했습니다. DLL 인젝션이나 상주 훅 프로세스 없이 열려 있는 파일 탐색기 폴더를 즉시 표시합니다.
+
+- 열기, 저장 또는 폴더 선택 대화 상자가 활성화된 상태에서 Gonavo 단축키를 누르면 대화 상자 배지(`열기`, `저장`, `폴더`)와 함께 파일 검색이 열리며 최근 사용한 탐색기 탭 폴더가 맨 위에 표시됩니다.
+- `Enter`로 폴더로 이동하거나 열기 대화 상자에서 파일을 바로 선택할 수 있으며, 저장 대화 상자에서는 파일을 선택해도 덮어쓰지 않고 해당 폴더로 이동하며 입력한 파일 이름을 유지합니다. `Ctrl+Enter`는 파일의 상위 폴더로 이동하고, 빈 입력창에서 `Backspace`를 누르면 일반 검색으로 돌아갑니다.
+- 클립보드를 건드리지 않고 전체 유니코드 경로를 지원하며 유휴 시 CPU와 메모리 추가 사용이 없습니다. 설정 > 검색 또는 `gonavo enable/disable dialog-switch`로 켜고 끌 수 있습니다.
+
+### Español
+
+Se añadió el cambio rápido (Quick Switch) para los diálogos Abrir, Guardar y Seleccionar carpeta de Windows, mostrando al instante las carpetas abiertas en el Explorador sin inyección de DLL ni procesos hook en segundo plano.
+
+- Al pulsar el atajo de Gonavo sobre un diálogo estándar de archivo, se abre la búsqueda de archivos con una etiqueta de modo (`Abrir`, `Guardar`, `Carpeta`) y aparecen primero las pestañas abiertas del Explorador ordenadas por uso reciente.
+- Pulsa `Enter` para ir a una carpeta o elegir directamente un archivo en Abrir; en Guardar, elegir un archivo o carpeta navega con seguridad a esa carpeta conservando el nombre de archivo escrito. `Ctrl+Enter` salta a la carpeta del archivo y `Backspace` con la caja vacía vuelve a la búsqueda normal.
+- Compatible con rutas Unicode completas sin tocar el portapapeles ni añadir consumo en reposo; se puede activar o desactivar en Configuración > Búsqueda o con `gonavo enable/disable dialog-switch`.
+
+### Français
+
+Ajout de l'accès rapide (Quick Switch) dans les boîtes de dialogue Ouvrir, Enregistrer et Sélectionner un dossier de Windows, avec affichage à la demande des dossiers ouverts dans l'Explorateur sans injection de DLL ni processus hook en arrière-plan.
+
+- Appuyer sur le raccourci Gonavo lorsqu'une boîte de dialogue de fichier est active ouvre la recherche de fichiers avec un badge (`Ouvrir`, `Enregistrer`, `Dossier`) et affiche en premier les onglets ouverts de l'Explorateur par ordre d'utilisation récente.
+- Appuyez sur `Enter` pour ouvrir un dossier ou sélectionner directement un fichier dans Ouvrir ; dans Enregistrer, choisir un fichier ou un dossier bascule vers ce dossier tout en conservant le nom de fichier saisi. `Ctrl+Enter` ouvre le dossier parent du fichier et `Backspace` sur un champ vide revient à la recherche complète.
+- Prend en charge tous les chemins Unicode sans modifier le presse-papiers et sans surcoût au repos ; désactivable dans Paramètres > Recherche ou via `gonavo enable/disable dialog-switch`.
+
+### Deutsch
+
+Schnellwechsel (Quick Switch) für Windows-Dialoge zum Öffnen, Speichern und Ordnerwählen hinzugefügt, inklusive der aktuell geöffneten Explorer-Ordner ohne DLL-Injektion oder Hintergrund-Hook-Prozesse.
+
+- Wird das Gonavo-Kürzel bei aktivem Datei-Dialog gedrückt, startet die Dateisuche mit Dialog-Badge (`Öffnen`, `Speichern`, `Ordner`) und zeigt zuerst die geöffneten Explorer-Tabs in Reihenfolge der letzten Nutzung.
+- `Enter` springt in den Ordner oder wählt im Öffnen-Dialog direkt die Datei; im Speichern-Dialog wechselt auch die Auswahl einer Datei sicher in deren Ordner und behält den eingegebenen Dateinamen bei. `Ctrl+Enter` springt zum übergeordneten Ordner einer Datei, `Backspace` im leeren Feld kehrt zur normalen Suche zurück.
+- Volle Unicode-Pfadunterstützung ohne Zwischenablage und ohne zusätzliche Ruhe-Last; umschaltbar unter Einstellungen > Suche oder per `gonavo enable/disable dialog-switch`.
+
 ## v0.2.52
 
 ### Tiếng Việt

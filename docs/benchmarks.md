@@ -223,7 +223,7 @@ Measured on 2026-12-17 on the same Windows 11 laptop (`C:` and `D:` NTFS drives)
 
 | Area | Gonavo v0.2.52 | Listary 6.3.5.94 (Free) |
 |---|---|---|
-| Open/Save file dialog integration (Quick Switch) | Not implemented | Built-in via 32/64-bit hooks, plus plugins for Files, OneCommander, WinRAR and WPS |
+| Open/Save file dialog integration (Quick Switch) | Not implemented in v0.2.52 (added in v0.2.53 via on-demand Win32/COM, with zero DLL injection or hook hosts) | Built-in via 32/64-bit hooks, plus plugins for Files, OneCommander, WinRAR and WPS |
 | Dedicated file search window with date filters | Not implemented (results stay in the launcher bar) | Built-in `File Search` window with category tabs and date ranges (`Last 1/7/30/365 days`) |
 | Vietnamese accent-insensitive search | Matches both regular diacritics and `đ`/`Đ` (`de cuong` finds `Đề cương`, including NFD filenames) | Matches regular diacritics (`tieu luan` finds `tiểu luận`), but missed `đ`/`Đ` (`de cuong` did not match `Đề cương` files) |
 | Built-in calculator and conversions | Arithmetic, percentages (`200 * 15% = 30`), unit conversions (`2.5 gb to mb`) and base conversions (`0xff`) | Basic arithmetic (`200*0.15 = 30`); `200 * 15%` and `2.5 gb to mb` returned no results |

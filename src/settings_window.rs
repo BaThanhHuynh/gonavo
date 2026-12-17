@@ -108,6 +108,7 @@ enum Switch {
     Drive(char),
     WebSuggestions,
     Dictionary,
+    FileDialogs,
     UpdateCheck,
 }
 
@@ -1475,6 +1476,9 @@ impl Window {
             + self.heading_height(text.search_dict_note, width)
             + ICON_ROW_H
             + 18.0
+            + self.heading_height(text.search_dialog_note, width)
+            + ICON_ROW_H
+            + 18.0
             + self.heading_height("", width)
             + ROW_H
             + service_note_h;
@@ -1636,6 +1640,39 @@ impl Window {
             self.settings.dictionary,
         );
         push_visible(hits, Hit::Toggle(Switch::Dictionary), area);
+        y = bottom;
+        y = self.heading(
+            painter,
+            pal,
+            text.search_dialog_title,
+            text.search_dialog_note,
+            (x0, x1),
+            y + 18.0,
+        );
+        let bottom = self.group(painter, pal, x0, x1, y, &[ICON_ROW_H]);
+        let row = rect(x0, y, x1, bottom);
+        let middle = (row.top + row.bottom) / 2.0;
+        let saved = painter.zoom(row, self.press(Hit::Toggle(Switch::FileDialogs)));
+        painter.tile(
+            rect(x0 + 10.0, middle - 11.0, x0 + 32.0, middle + 11.0),
+            Symbol::Folder,
+            0x34C759,
+        );
+        painter.text(
+            text.search_dialog_toggle,
+            &self.fonts.body,
+            rect(x0 + 42.0, row.top, x1 - 60.0, row.bottom),
+            pal.text,
+        );
+        painter.restore(&saved);
+        let area = self.toggle(
+            painter,
+            pal,
+            row,
+            Switch::FileDialogs,
+            self.settings.dialog_switch,
+        );
+        push_visible(hits, Hit::Toggle(Switch::FileDialogs), area);
         y = bottom;
         y = self.heading(
             painter,
@@ -2596,6 +2633,7 @@ impl Window {
             Switch::Drive(letter) => !self.settings.excluded.contains(letter),
             Switch::WebSuggestions => self.settings.web_suggestions,
             Switch::Dictionary => self.settings.dictionary,
+            Switch::FileDialogs => self.settings.dialog_switch,
             Switch::UpdateCheck => self.settings.update_check,
         }
     }
@@ -2944,6 +2982,20 @@ fn click(hwnd: HWND, x: i32, y: i32) {
                 with(|window| {
                     window.settings = settings;
                     window.animate(Switch::Dictionary);
+                });
+            }
+        }
+        Hit::Toggle(Switch::FileDialogs) => {
+            let Some((mut settings, owner)) =
+                with(|window| (window.settings.clone(), window.owner))
+            else {
+                return;
+            };
+            settings.dialog_switch = !settings.dialog_switch;
+            if commit(&settings, owner) {
+                with(|window| {
+                    window.settings = settings;
+                    window.animate(Switch::FileDialogs);
                 });
             }
         }
@@ -3983,8 +4035,15 @@ mod tests {
                         assert!(
                             scrolled_hits
                                 .iter()
-                                .any(|(hit, _)| *hit == Hit::Toggle(Switch::WebSuggestions)),
-                            "scrolled 6-drive search page should expose WebSuggestions toggle"
+                                .any(|(hit, _)| *hit == Hit::Toggle(Switch::FileDialogs)),
+                            "scrolled 6-drive search page should expose DialogSwitch toggle"
+                        );
+                        assert!(
+                            window
+                                .fonts
+                                .width(text.search_dialog_toggle, &window.fonts.body)
+                                <= (x1 - 60.0) - (x0 + 42.0) - 4.0,
+                            "search_dialog_toggle overflows in {lang:?}"
                         );
                         if dpi == 144.0
                             && language == crate::i18n::LanguageSetting::Fixed(Language::Vi)

@@ -5,6 +5,7 @@ pub mod calc;
 pub mod catalog;
 pub mod cli;
 pub mod content;
+pub mod dialog;
 pub mod dict;
 pub mod drag;
 pub mod fuzzy;

@@ -75,8 +75,8 @@ fn main() -> ExitCode {
                         say("Không có tính năng", "Unknown feature"),
                         name.to_string_lossy(),
                         say(
-                            "Dùng web-suggestions, dictionary hoặc update-check.",
-                            "Use web-suggestions, dictionary or update-check."
+                            "Dùng web-suggestions, dictionary, dialog-switch hoặc update-check.",
+                            "Use web-suggestions, dictionary, dialog-switch or update-check.",
                         )
                     );
                     return ExitCode::from(2);

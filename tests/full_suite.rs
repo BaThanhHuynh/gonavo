@@ -414,6 +414,14 @@ fn full_i18n_all_nine_languages_complete_and_non_empty() {
             general_glass_tinted,
             search_custom_sites,
             search_custom_sites_edit,
+            head_open_folders,
+            dialog_open,
+            dialog_save,
+            dialog_folder,
+            dialog_placeholder,
+            search_dialog_title,
+            search_dialog_note,
+            search_dialog_toggle,
         } = *strings(lang);
         let fields = [
             placeholder,
@@ -560,6 +568,14 @@ fn full_i18n_all_nine_languages_complete_and_non_empty() {
             general_glass_tinted,
             search_custom_sites,
             search_custom_sites_edit,
+            head_open_folders,
+            dialog_open,
+            dialog_save,
+            dialog_folder,
+            dialog_placeholder,
+            search_dialog_title,
+            search_dialog_note,
+            search_dialog_toggle,
         ];
         for field in fields {
             assert!(!field.trim().is_empty(), "empty field in {lang:?}");
@@ -620,6 +636,7 @@ fn full_menu_settings_and_update_helpers() {
                     excluded: "DE".to_owned(),
                     web_suggestions: false,
                     dictionary: false,
+                    dialog_switch: false,
                     update_check: false,
                     confirm_actions: false,
                     language: lang_setting,

@@ -38,6 +38,7 @@ Press `Alt+Space` anywhere in Windows, type a few letters and press `Enter`. Gon
 ## Highlights
 
 - Instant file search on every NTFS drive. A small Windows service reads the NTFS Master File Table directly and follows the USN change journal, so new, renamed and deleted files show up within a fraction of a second, with no slow rescans.
+- Quick Switch in Open and Save dialogs. Press `Alt+Space` inside any standard Windows Open, Save or Select Folder dialog to jump straight to an open File Explorer tab or pick any file from your NTFS index, without DLL injection, hook hosts or clipboard pollution. In Save dialogs, picking a folder or file moves safely to that folder while keeping your typed filename.
 - Forgiving search. Initials and fragments work (`vsc` finds Visual Studio Code, `ae` finds Adobe After Effects), accents are optional (`bao cao` finds "Báo cáo"), a dotted extension filters by file type (`report .pdf`), and Gonavo remembers which result you chose for each search.
 - One box for everyday tasks. Calculate, convert units and number bases, look up and translate words (`dict`, `ev`, `ve`, `tr`, with offline StarDict support), open websites and folders, search YouTube, Google Maps, Wikipedia or GitHub, lock or restart the PC, drag files out, and search inside documents.
 - Works from the terminal. `gonavo q` searches the same live index in about 20 to 35 ms from any terminal, with `--in <dir>` folder scoping, up to 1,000 results per drive, ASCII-safe JSON output and grep-style exit codes for scripts and AI agents.
@@ -144,8 +145,8 @@ Right-click a result, or press `Shift+F10`, for Open file location, Copy, Copy p
 |---|---|
 | `Alt+Space` | Show or hide Gonavo. Change it in Settings > General |
 | `Up` / `Down` | Move the selection. `Left` and `Right` also move through the app grid |
-| `Enter` | Open the selected result, or copy a calculator or dictionary result |
-| `Ctrl+Enter` | Show the selected file, folder or app in File Explorer |
+| `Enter` | Open the selected result, copy a calculator or dictionary result, or pick a file / jump to a folder in an active Open or Save dialog |
+| `Ctrl+Enter` | Show the selected file, folder or app in File Explorer (or jump an active Open/Save dialog to the file's parent folder) |
 | `Ctrl+Shift+Enter` | Run the selected app as administrator |
 | `Ctrl+C` | Copy the selected file or folder, ready to paste into File Explorer, email or chat. Web results copy the address, and calculator or dictionary results copy the value. With text selected in the search box, copies that text |
 | `Ctrl+Shift+C` | Copy the full path or web address |
@@ -161,7 +162,7 @@ Right-click a result, or press `Shift+F10`, for Open file location, Copy, Copy p
 Open Settings with `Ctrl+,` or from the tray icon.
 
 - General: the shortcut that opens Gonavo, the interface language, the theme (Auto following Windows, Dark, or Light), the glass appearance, a continuous Glass tint slider from Clear (0%) to Tinted (100%), an optional live glass background switch for Liquid Glass (off by default), starting at Windows sign-in, and whether system actions ask for confirmation. The appearance can be Liquid Glass (the default, with convex Snell optical refraction in both Light and Dark modes), Standard Glass, or Lite, which turns blur off for longer battery life and low-end graphics.
-- Search: the drives to search, web search suggestions, custom web keywords (`sites.ini`), built-in extensions (Dictionary & Translate), and the status of the indexing service.
+- Search: the drives to search, web search suggestions, custom web keywords (`sites.ini`), built-in extensions (Dictionary & Translate), Quick Switch for Open & Save dialogs, and the status of the indexing service.
 - Updates: automatic update checks, the newest release and its release notes.
 
 Settings are stored in `%APPDATA%\Gonavo`, or in the `data` folder of the portable edition; custom web keywords live in `sites.ini` and offline StarDict dictionaries (`.ifo`, `.idx`, `.dict` or `.dict.dz`) go in the `dictionaries` folder next to `settings.ini`. Gonavo also adapts to Windows high-contrast themes and to every display scale.
@@ -258,7 +259,7 @@ Source layout, all under `src/`:
 |---|---|
 | File index | `ntfs.rs` (Master File Table and USN journal), `catalog.rs` (index, scoping, cleanup filters and name search), `fuzzy.rs` (fzf-style scoring), `pool.rs` (fixed worker pool) |
 | Service and command line | `service.rs`, `broker.rs`, `pipe.rs`, `visibility.rs` (permission check), `cli.rs` (`gonavo query`) |
-| Search window | `launcher_window.rs`, `launcher.rs`, `drag.rs`, `usage.rs`, `menu.rs`, `shell.rs`, `icons.rs` |
+| Search window | `launcher_window.rs`, `launcher.rs`, `dialog.rs` (Open/Save Quick Switch), `drag.rs`, `usage.rs`, `menu.rs`, `shell.rs`, `icons.rs` |
 | Built-in tools | `calc.rs`, `content.rs`, `dict.rs` (online and offline StarDict dictionary), `web.rs`, `bookmarks.rs`, `actions.rs` |
 | Look | `glass.rs`, `lens.rs`, `lens.hlsl`, `frost.hlsl`, `motion.rs`, `symbols.rs`, `icon_art.rs`, `logo.rs` |
 | Settings, updates and languages | `settings.rs`, `settings_window.rs`, `update.rs`, `notes.rs`, `json.rs`, `i18n.rs` |
@@ -334,7 +335,7 @@ To find files or folders by name, size or date across drives or large directory 
 | `query [words]...`, `q` | Searches through the running service as the current user by name, size or date | No |
 | `launch [shortcut]` | Starts the search window, optionally with a shortcut for this run, such as `Ctrl+Shift+J` | No |
 | `update` | Checks GitHub Releases, shows the release notes and installs a newer version | Setup asks when needed |
-| `disable <feature>...` | Turns off `web-suggestions`, `dictionary`, `update-check` or any combination for your account. A running search window applies the change at once | No |
+| `disable <feature>...` | Turns off `web-suggestions`, `dictionary`, `dialog-switch`, `update-check` or any combination for your account. A running search window applies the change at once | No |
 | `enable <feature>...` | Turns the same features back on | No |
 | `install` | Installs the service and the search window in Program Files and starts them | Yes |
 | `uninstall` | Removes the service, the program files and the sign-in startup entry | Yes |
