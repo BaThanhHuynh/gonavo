@@ -387,7 +387,7 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 - Approvers: [Hoàng Việt Quang](https://github.com/qivarnq3g)
 - Privacy policy: see [Privacy](#privacy)
 
-Release binaries are built only by the [release workflow](.github/workflows/release.yml) from this public repository, and every release is published with SHA-256 checksums. Once signing is active, each release is signed only after manual approval. The application to SignPath Foundation is under review, so current releases are not signed yet.
+Release binaries are built only by the [release workflow](.github/workflows/release.yml) from this public repository, and every release is published with SHA-256 checksums. Once signing is active, each release is signed only after manual approval. Current releases are not code-signed yet; we plan to reapply to SignPath Foundation once the project meets its public visibility threshold.
 
 ## Support
 

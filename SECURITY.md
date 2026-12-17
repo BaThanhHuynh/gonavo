@@ -40,4 +40,4 @@ Gonavo's security-sensitive components include:
 - The Inno Setup installer and uninstaller (`installer/gonavo.iss`)
 - Launch target execution, drag-and-drop shell handlers and custom web keyword URL validation (`src/shell.rs`, `src/drag.rs`, `src/web.rs`)
 
-Please note that releases are not yet code-signed while the SignPath Foundation application is under review; Microsoft Defender SmartScreen warnings about an unknown publisher are expected and are not a vulnerability. Always verify downloaded installers against `SHA256SUMS.txt` from the official GitHub Release.
+Please note that current releases are not yet code-signed (the project plans to reapply to SignPath Foundation once it meets the program's public visibility requirements); Microsoft Defender SmartScreen warnings about an unknown publisher are expected and are not a vulnerability. Always verify downloaded installers against `SHA256SUMS.txt` from the official GitHub Release.
