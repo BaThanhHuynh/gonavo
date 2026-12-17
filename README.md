@@ -208,7 +208,7 @@ Measured on the same two-drive laptop (`C:` and `D:`, about 1.48 million files, 
 | List all `.mp4` files across `C:` and `D:` | 63.9 ms (633 files) | 44.4 s (`--hidden --no-ignore`, 636 files) | - | - |
 | Find one file inside one repo (`launcher_window.rs`) | 16.9 ms (`--in .`) | 21.3 ms (same-minute pair) | 274.7 ms | 596.6 ms |
 
-Full-disk walks also pushed free physical RAM from 4.08 GB down to 0.77 GB during the run, while `gonavo q` queries the existing in-memory index without touching the disk. The cross-drive v0.2.31 rows and the disk-walker rows were captured in separate passes on the same day, so treat cross-drive ratios as order-of-magnitude. Methods, sample sizes, same-pass baselines and the full results are in [docs/benchmarks.md](docs/benchmarks.md).
+Full-disk walks also pushed free physical RAM from 4.08 GB down to 0.77 GB during the run, while `gonavo q` queries the existing in-memory index without touching the disk. The cross-drive v0.2.31 rows and the disk-walker rows were captured in separate passes on the same day, so treat cross-drive ratios as order-of-magnitude. Methods, sample sizes, same-pass baselines, the [side-by-side comparison with Listary 6.3.5](docs/benchmarks.md#7-gonavo-v0252-and-listary-63594-on-the-same-machine) and the full results are in [docs/benchmarks.md](docs/benchmarks.md).
 
 ## How it works
 

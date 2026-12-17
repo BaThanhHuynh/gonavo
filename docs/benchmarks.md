@@ -197,6 +197,39 @@ Measured on 2026-12-16 on the same Windows 11 laptop (96 DPI, `568x615` window, 
 | Settle after hover (2 s) | 13.3% | 0.8% | -94% |
 | Scrolling list (1.5 s) | 34.0% | 4.0% | -89% |
 
+## 7. Gonavo v0.2.52 and Listary 6.3.5.94 on the same machine
+
+Measured on 2026-12-17 on the same Windows 11 laptop (`C:` and `D:` NTFS drives) with both tools installed and indexing the same drives concurrently. Listary `6.3.5.94` (Free edition, official installer `Listary.exe`, SHA-256 `c62249e0d4d49bd3f062d55635cf6a3ab089ea8ee7f6c03947f6febfafaa0288`) was allowed to finish its full initial NTFS index and settle before taking two idle snapshots 15 seconds apart, then both launchers were opened and queried with the same live test queries (`README.md`, `bao cao`, `de cuong`, `tieu luan`, `200 * 15%`, `2.5 gb to mb`) to capture active metrics. Memory figures come from Windows Performance Counters (`Working Set - Private`, which matches Task Manager's Memory column, plus `GPU Process Memory`) and `Get-Process` (`WorkingSet64`, `PrivateMemorySize64`), divided by `1,048,576` (`MiB`).
+
+### Footprint and memory (idle vs active)
+
+| Metric | Gonavo v0.2.52 | Listary 6.3.5.94 (Free) | Notes |
+|---|---|---|---|
+| Architecture and UI stack | Pure Rust, Win32, Direct2D, Direct3D 11 | .NET Framework 4 (WPF) UI + Rust engine (`listary_engine.DLL`) | Verified from loaded process modules |
+| Background processes | 2 (`gonavo`, `gonavo-launcher`) | 4 (`Listary`, `Listary.Service`, `ListaryHookHost32`, `ListaryHookHost64`) | Listary runs 32-bit and 64-bit hook hosts for dialog integration |
+| Installer size | 3.73 MiB (3,906,754 bytes) | 12.32 MiB (12,914,736 bytes) | Both use Inno Setup |
+| Installed folder (`Program Files`) | 11.70 MiB (7 files; 2 main EXEs are 6.54 MiB) | 42.46 MiB (190 files) | Both totals include `unins000.exe` |
+| User-profile index on disk | Stored in service cache (`LocalSystem`) | 103.06 MiB (`%APPDATA%\Listary`, RocksDB) | Measured right after initial index completed |
+| Idle Task Manager Memory (`WS - Private`) | 0.99 to 1.45 MiB | 56.09 to 66.44 MiB | Two settled idle snapshots 15 s apart (`gonavo` trimmed to 0.00 MiB) |
+| Idle Total Working Set | 8.77 to 9.23 MiB | 220.15 to 224.69 MiB | Sum across all processes of each app |
+| Idle Private Commit | 222.50 to 222.53 MiB | 403.63 to 403.71 MiB | Full reserved private memory across all processes |
+| Active Task Manager Memory (`WS - Private`) | 65.21 MiB (`gonavo` 34.50 + `launcher` 30.71) | 301.00 MiB (`Listary` 299.26 + service/hooks 1.74) | Captured while launcher window was open right after live queries |
+| Active Total Working Set | 88.02 MiB | 487.06 MiB | Same active snapshot |
+| Active Private Commit | 232.38 MiB | 452.64 MiB | Same active snapshot |
+| Active Shared GPU Memory | 54.37 MiB (Liquid Glass D3D11) | 109.70 MiB (WPF) | 0 B Dedicated GPU reported on both in this run |
+| Active Handles / Threads | 1,137 handles / 26 threads | 2,579 handles / 84+ threads | Sum across all processes |
+
+### Feature comparison (directly tested)
+
+| Area | Gonavo v0.2.52 | Listary 6.3.5.94 (Free) |
+|---|---|---|
+| Open/Save file dialog integration (Quick Switch) | Not implemented | Built-in via 32/64-bit hooks, plus plugins for Files, OneCommander, WinRAR and WPS |
+| Dedicated file search window with date filters | Not implemented (results stay in the launcher bar) | Built-in `File Search` window with category tabs and date ranges (`Last 1/7/30/365 days`) |
+| Vietnamese accent-insensitive search | Matches both regular diacritics and `đ`/`Đ` (`de cuong` finds `Đề cương`, including NFD filenames) | Matches regular diacritics (`tieu luan` finds `tiểu luận`), but missed `đ`/`Đ` (`de cuong` did not match `Đề cương` files) |
+| Built-in calculator and conversions | Arithmetic, percentages (`200 * 15% = 30`), unit conversions (`2.5 gb to mb`) and base conversions (`0xff`) | Basic arithmetic (`200*0.15 = 30`); `200 * 15%` and `2.5 gb to mb` returned no results |
+| Dictionary, content search and CLI | Built-in dictionary (`dict`/`ev`/`ve` + offline StarDict), on-demand file content search (`in:`) and `gonavo q` CLI | No built-in dictionary; `Listary.exe --help` exposes startup/logging flags only, with no CLI search |
+| License, Dark theme and commercial use | Open source (`GPL-3.0-only`), free for personal and commercial use, Auto/Light/Dark themes included | Proprietary; Free edition is personal-use only, while Dark theme, commercial use, network drive indexing, custom filters and custom actions require Listary Pro (`$19.95`) |
+
 ## Reproduce
 
 Run the engine stress suite and regenerate the charts from a PowerShell prompt in the repository root:
