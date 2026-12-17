@@ -39,10 +39,10 @@ Press `Alt+Space` anywhere in Windows, type a few letters and press `Enter`. Gon
 
 - Instant file search on every NTFS drive. A small Windows service reads the NTFS Master File Table directly and follows the USN change journal, so new, renamed and deleted files show up within a fraction of a second, with no slow rescans.
 - Forgiving search. Initials and fragments work (`vsc` finds Visual Studio Code, `ae` finds Adobe After Effects), accents are optional (`bao cao` finds "Báo cáo"), a dotted extension filters by file type (`report .pdf`), and Gonavo remembers which result you chose for each search.
-- One box for everyday tasks. Calculate, convert units and number bases, open websites and folders, search YouTube, Google Maps, Wikipedia or GitHub, lock or restart the PC, and search inside documents.
-- Works from the terminal. `gonavo q` searches the same live index in about 20 ms from any terminal, with `--in <dir>` folder scoping, up to 1,000 results per drive, ASCII-safe JSON output and grep-style exit codes for scripts and AI agents.
+- One box for everyday tasks. Calculate, convert units and number bases, look up and translate words (`dict`, `ev`, `ve`, `tr`, with offline StarDict support), open websites and folders, search YouTube, Google Maps, Wikipedia or GitHub, lock or restart the PC, drag files out, and search inside documents.
+- Works from the terminal. `gonavo q` searches the same live index in about 20 to 35 ms from any terminal, with `--in <dir>` folder scoping, up to 1,000 results per drive, ASCII-safe JSON output and grep-style exit codes for scripts and AI agents.
 - Respects Windows permissions. The service checks every result against your account's NTFS permissions, so a standard user only sees files that account is allowed to see.
-- Native and light. Built with Rust on Win32, Direct2D and Windows.UI.Composition: two executables of 2.5 to 2.8 MB, no .NET or Visual C++ runtime to install, and a Liquid Glass look that falls back to plain colors and software rendering on machines without blur or a GPU.
+- Native and light. Built with Rust on Win32, Direct2D and Windows.UI.Composition: two executables of 2.9 to 3.5 MiB (3.0 to 3.7 MB, with a 3.7 MiB installer or 1.2 MiB portable zip), no .NET or Visual C++ runtime to install, and a Liquid Glass look that falls back to plain colors and software rendering on machines without blur or a GPU.
 - Speaks your language. English, Tiếng Việt, 简体中文, 日本語, Русский, 한국어, Español, Français and Deutsch, following the Windows display language by default.
 
 ## Install
@@ -109,10 +109,10 @@ Restart, shut down, sign out and Empty Recycle Bin ask for confirmation by defau
 | `https://...`, `www.example.com` | The website, ready to open |
 | `D:\Projects`, `%appdata%`, `~\Downloads` | The folder or file at that path |
 | `yt`, `maps`, `wiki` or `gh`, then your text | A search on YouTube, Google Maps, Wikipedia (in your interface language) or GitHub |
-| `dict`, `td`, `tr`, `ev`, `ve`, `en` or `vi`, then your text | Built-in bidirectional dictionary and translation (English <-> Vietnamese and interface language), plus offline StarDict dictionaries placed in the `dictionaries` folder. `Enter` copies the result |
+| `dict`, `td`, `tr`, `define`, `ev`, `ve`, `en` or `vi`, then your text | Built-in bidirectional dictionary and translation (English <-> Vietnamese and interface language), plus offline StarDict dictionaries placed in the `dictionaries` folder. `Enter` copies the result |
 | Part of a bookmark's title or address | Bookmarks from Microsoft Edge, Google Chrome, Cốc Cốc, Brave and Vivaldi, in every profile |
 
-Searching inside files reads them only when you ask, skips Windows, program and build folders, and stops at 20 matches, so it keeps no content index in memory.
+Searching inside files reads them only when you ask, skips Windows, program and build folders, scans recently modified files in parallel across up to 4 threads (reserving quota for personal notes and Office documents and scanning fast plain-text files before compressed Office archives), and stops at 20 matches or 2.5 seconds, so it keeps no content index in memory.
 
 <p align="center">
   <img src="assets/calculator.png" width="32%" alt="Gonavo calculating 200 * 15% = 30">
@@ -128,10 +128,10 @@ Right-click a result, or press `Shift+F10`, for Open file location, Copy, Copy p
 |---|---|
 | `Alt+Space` | Show or hide Gonavo. Change it in Settings > General |
 | `Up` / `Down` | Move the selection. `Left` and `Right` also move through the app grid |
-| `Enter` | Open the selected result, or copy a calculator result |
+| `Enter` | Open the selected result, or copy a calculator or dictionary result |
 | `Ctrl+Enter` | Show the selected file, folder or app in File Explorer |
 | `Ctrl+Shift+Enter` | Run the selected app as administrator |
-| `Ctrl+C` | Copy the selected file or folder, ready to paste into File Explorer, email or chat. Web results copy the address and calculator results copy the value. With text selected in the search box, copies that text |
+| `Ctrl+C` | Copy the selected file or folder, ready to paste into File Explorer, email or chat. Web results copy the address, and calculator or dictionary results copy the value. With text selected in the search box, copies that text |
 | `Ctrl+Shift+C` | Copy the full path or web address |
 | `Shift+F10` or `Menu` | Open the action menu, same as right-click |
 | `Tab` | Accept the inline completion |
@@ -148,7 +148,7 @@ Open Settings with `Ctrl+,` or from the tray icon.
 - Search: the drives to search, web search suggestions, built-in extensions (Dictionary & Translate), and the status of the indexing service.
 - Updates: automatic update checks, the newest release and its release notes.
 
-Settings are stored in `%APPDATA%\Gonavo`, or in the `data` folder of the portable edition. Gonavo also adapts to Windows high-contrast themes and to every display scale.
+Settings are stored in `%APPDATA%\Gonavo`, or in the `data` folder of the portable edition; place offline StarDict dictionaries (`.ifo`, `.idx`, `.dict` or `.dict.dz`) in the `dictionaries` folder next to `settings.ini`. Gonavo also adapts to Windows high-contrast themes and to every display scale.
 
 ## Privacy
 
@@ -159,13 +159,13 @@ Gonavo connects to the internet only in these cases:
 | When | What is sent, and where | How to turn it off |
 |---|---|---|
 | Web search suggestions, on by default | After a short pause in typing, the text of a plain search is sent to Google's suggestion service (`suggestqueries.google.com`). Calculations, paths, extension filters, `in:` searches, dictionary lookups and site keywords are never sent | Settings > Search > Web search suggestions |
-| Dictionary & Translate, on by default | Only when you type a dictionary prefix (`dict`, `td`, `tr`, `ev`, `ve`, `en`, `vi`) and no offline StarDict match is found in the `dictionaries` folder, the word or phrase is sent to `translate.googleapis.com` | Settings > Search > Dictionary & Translate |
+| Dictionary & Translate, on by default | Only when you type a dictionary prefix (`dict`, `td`, `tr`, `define`, `ev`, `ve`, `en`, `vi`) and no offline StarDict match is found in the `dictionaries` folder, the word or phrase is sent to `translate.googleapis.com` | Settings > Search > Dictionary & Translate |
 | Update checks, on by default | Once a day, and when you click Check for Updates, Gonavo asks the GitHub API (`api.github.com`) for the latest release | Settings > Updates > Check for updates automatically |
 | Actions you choose | Opening a web result passes its address to your default browser. Installing an update downloads it from GitHub Releases | Not needed |
 
 Setup shows this notice before it installs and lets you turn off web suggestions, update checks or both for your Windows account. Silent installs, the PowerShell installer and built-in updates keep your current settings. You can also toggle network features from any terminal with `gonavo disable web-suggestions dictionary update-check`, and `enable` turns them back on.
 
-Browser bookmarks are read from the local browser profile folders when the search window opens, are never sent anywhere, and are dropped from memory 15 seconds after the window closes. Update status (the last check time, the newest release found and its notes) is kept in `update.ini` next to `settings.ini`.
+Browser bookmarks are read from the local browser profile folders when the search window opens, are never sent anywhere, and both bookmarks and dictionary lookup caches are dropped from memory 15 seconds after the window closes. Update status (the last check time, the newest release found and its notes) is kept in `update.ini` next to `settings.ini`.
 
 ## Performance
 
@@ -180,7 +180,14 @@ Measured on one Windows 11 laptop with two NVMe SSDs:
 
 ![Gonavo and Everything 1.4 on the same drive: query latency, initial index time and memory](assets/bench-everything.svg)
 
-Gonavo was faster on 899 of the 900 paired queries and returned the same paths in the same order as Everything, which in turn used less memory. The installed service in v0.2.27, indexing two drives, answered 1,440 queries with a median of 3.2 ms and a 95th percentile of 10.3 ms, including the permission check; v0.2.26, measured the same day, took 9.6 ms and 30.1 ms. The search index needs about 52 bytes of memory per indexed item.
+Gonavo (measured in v0.2.10 on 2026-12-04) was faster on 899 of the 900 paired queries and returned the same paths in the same order as Everything, which in turn used less memory.
+
+In v0.2.50 (measured on 2026-12-17 on the same laptop):
+
+- Search engine (`tests/extreme_bench.rs` release build, 1,000,016 synthetic items): `p50` 0.11 ms, `p95` 3.06 ms, `max` 4.01 ms; memory scales linearly at 60.2 bytes per item (`R^2 = 0.9998`, ~57 to 61 B/item across 100k to 1.0M items) including per-file size and modification time metadata (`56.9 MiB` for 1.0M items; `59.6 MiB` for 1.1M items including 100k folders).
+- Installed service (`gonavo.exe` indexing `C:` and `D:` live, idle): `0.0%` CPU, `0 B` GPU, `107.0 to 107.6 MiB` private commit (`91.6 MiB` warm working set, settling to `65.7 MiB` while idle; 148 handles).
+- Search window (`gonavo-launcher.exe`, hidden idle): `0.0%` CPU, `12.4 MiB` working set and `0.7 MiB` shared GPU memory in `v0.2.50` (`v0.2.49` lazy surfaces and 15-second idle release cut post-use private commit from `106.7` to `74.7 MiB` and shared GPU from `41.7` to `3.1 MiB`). Dirty-rect redraws at 144 Hz (`v0.2.43` to `v0.2.44`) cut hover CPU by 75 to 80% and scroll CPU by 89% compared to `v0.2.42`.
+- Installed v0.2.50 CLI (`n = 5` median including process startup and NTFS permission checks): `32.2 ms` for a whole-PC filename lookup (`operator-contract.md`, 3/3 copies), `33.7 ms` for the 50 largest files on `D:`, `37.7 ms` for recursive top-level folder sizes on `D:`, and `57.5 ms` for scoped `in:` content search inside the repository.
 
 ### Command-line search vs disk walkers
 
@@ -224,10 +231,10 @@ Source layout, all under `src/`:
 
 | Area | Files |
 |---|---|
-| File index | `ntfs.rs` (Master File Table and USN journal), `catalog.rs` (index, scoping and name search), `fuzzy.rs` (fzf-style scoring) |
+| File index | `ntfs.rs` (Master File Table and USN journal), `catalog.rs` (index, scoping, cleanup filters and name search), `fuzzy.rs` (fzf-style scoring), `pool.rs` (fixed worker pool) |
 | Service and command line | `service.rs`, `broker.rs`, `pipe.rs`, `visibility.rs` (permission check), `cli.rs` (`gonavo query`) |
 | Search window | `launcher_window.rs`, `launcher.rs`, `drag.rs`, `usage.rs`, `menu.rs`, `shell.rs`, `icons.rs` |
-| Built-in tools | `calc.rs`, `content.rs`, `web.rs`, `bookmarks.rs`, `actions.rs` |
+| Built-in tools | `calc.rs`, `content.rs`, `dict.rs` (online and offline StarDict dictionary), `web.rs`, `bookmarks.rs`, `actions.rs` |
 | Look | `glass.rs`, `lens.rs`, `lens.hlsl`, `frost.hlsl`, `motion.rs`, `symbols.rs`, `icon_art.rs`, `logo.rs` |
 | Settings, updates and languages | `settings.rs`, `settings_window.rs`, `update.rs`, `notes.rs`, `json.rs`, `i18n.rs` |
 | Entry points | `lib.rs`, `main.rs` (command line and service), `bin/gonavo-launcher.rs` (search window without a console) |
@@ -255,7 +262,7 @@ Setup adds `C:\Program Files\Gonavo` to `PATH`, so `gonavo` works in any termina
 | Option | Effect |
 |---|---|
 | `.pdf .docx` | Keep only these extensions. Several extensions mean any of them |
-| `in: <text>` | Look inside documents (Office, text and source code). Best effort: reads a limited set of likely files (Desktop, Documents and Downloads first, or the folder given to `--in`) for up to 2.5 seconds |
+| `in: <text>` | Look inside documents (Office, text and source code). Best effort: scans up to 6,144 recently modified candidates across drives (with a dedicated quota for personal notes/Office and plain text scanned before compressed Office archives) or up to 4,096 files under `--in`, in parallel across up to 4 threads for up to 2.5 seconds |
 | `--in <dir>` | Limit search to one local NTFS folder (supports relative paths such as `.`; filtered inside the service before applying `-n`) |
 | `--exclude <dir>` | Skip a local NTFS folder and everything inside it (repeatable; excluded folders are also omitted from parent folder size totals) |
 | `-n`, `--limit <N>` | Print at most N results. The default is 20 (up to 1,000 per drive) |
@@ -302,7 +309,7 @@ To find files or folders by name, size or date across drives or large directory 
 | `query [words]...`, `q` | Searches through the running service as the current user by name, size or date | No |
 | `launch [shortcut]` | Starts the search window, optionally with a shortcut for this run, such as `Ctrl+Shift+J` | No |
 | `update` | Checks GitHub Releases, shows the release notes and installs a newer version | Setup asks when needed |
-| `disable <feature>...` | Turns off `web-suggestions`, `update-check` or both for your account. A running search window applies the change at once | No |
+| `disable <feature>...` | Turns off `web-suggestions`, `dictionary`, `update-check` or any combination for your account. A running search window applies the change at once | No |
 | `enable <feature>...` | Turns the same features back on | No |
 | `install` | Installs the service and the search window in Program Files and starts them | Yes |
 | `uninstall` | Removes the service, the program files and the sign-in startup entry | Yes |

@@ -23,19 +23,30 @@ Measured on 2026-12-04 and published with v0.2.10; not repeated since. Both tool
 
 ## 2. Search engine scaling and stress
 
-In-process `Catalog` and `SearchIndex` benchmarks from [`tests/extreme_bench.rs`](../tests/extreme_bench.rs), on synthetic corpora that include realistic system and build noise folders (`WinSxS`, `node_modules`, `.cargo`, `target/.fingerprint`). They exclude IPC and permission checks. Percentiles use the nearest-rank method `sorted[floor(p * n)]`. Each figure is the median of three release runs. These figures predate v0.2.27. Its name filter keeps a 1,024-bit map of byte pairs for every block of 64 names, which is 2 bytes per item by design. Rerun three times on each version in alternation on 2026-12-07, the memory-scaling benchmark gave least-squares fits of 49.1 bytes per item for v0.2.26 and 52.4 for v0.2.27; at one million items the three v0.2.27 runs differed by up to 2.8 bytes per item.
+In-process `Catalog` and `SearchIndex` benchmarks from [`tests/extreme_bench.rs`](../tests/extreme_bench.rs), on synthetic corpora that include realistic system and build noise folders (`WinSxS`, `node_modules`, `.cargo`, `target/.fingerprint`). They exclude IPC and permission checks. Percentiles use the nearest-rank method `sorted[floor(p * n)]`.
+
+### v0.2.50 (2026-12-17)
+
+Single release run (`cargo test --release --locked --test extreme_bench -- --ignored --nocapture --test-threads=1`). Compared with the pre-v0.2.27 baseline below, v0.2.50 stores per-file size (`u32` + overflow table for files >= 4 GiB), modification timestamp (`u32`), 1,024-bit block trigram masks (`grams`), 64-bit block character masks (`chars`), and runs queries on a fixed worker pool (`src/pool.rs`).
 
 ![Memory scaling and query latency on one million items](../assets/bench-scale.svg)
 
 | Benchmark | Sample or workload | Result |
 |---|---|---|
-| Memory scaling | 100k, 300k, 600k and 1.0M items | 4.5 MB (84 ms), 14.5 MB (316 ms), 29.1 MB (631 ms), 47.3 MB (1,090 ms); least-squares fit 49.8 bytes per item (`R^2 = 0.9995`) |
-| Query latency on 1,000,016 items | `n = 300` (20 rounds of 15 patterns) | p50 1.16 ms, p95 5.53 ms, p99 6.44 ms, max 6.81 ms, all below one 60 Hz frame (16.67 ms) |
-| USN update storm | 20,000 events (8k create, 6k rename, 6k delete) | 12 ms including `SearchIndex::update` |
-| Parallel reads, 16 threads | `n = 1,600` concurrent queries on 250k items | 131 ms wall time (12,213 queries per second); p50 0.54 ms, p95 3.78 ms, p99 5.38 ms |
-| Index snapshot on disk | 250,000 items written, read back and counted | 13.1 MB (about 55 bytes per item); write 54 ms (about 243 MB/s), read 69 ms (about 190 MB/s) |
-| Input fuzzing | 10,000 random inputs for each of 7 parsers (about 70k calls) | 31 ms in total, no panics, no hangs |
-| Leak check under churn | 50 cycles of 3,000 USN operations (150,000 changes) | 44 ms in total; baseline `(50004, 12)` preserved exactly, no leaked slots |
+| Memory scaling | 100k, 300k, 600k and 1.0M items | 5.4 MiB (217 ms, ~57 B/item), 16.6 MiB (688 ms, ~58 B/item), 34.6 MiB (1,575 ms, ~61 B/item), 56.9 MiB (2,557 ms, ~60 B/item); OLS fit 60.2 B/item (`R^2 = 0.9998`) |
+| Query latency on 1,000,016 items | `n = 300` (20 rounds of 15 patterns) | p50 0.11 ms (107 us), p95 3.06 ms, p99 3.49 ms, max 4.01 ms, all below one 144 Hz frame (6.94 ms) |
+| USN update storm | 20,000 events (8k create, 6k rename, 6k delete) | 30 ms including `SearchIndex::update` |
+| Disk cleanup queries (1M items) | Top 50 files by size, recursive folder sizes, depth-1 folders, exact `--no-nested` | `top50_files` 3.17 ms, `folder_sizes` 10.08 ms, `top_dirs_d1` 0.02 ms (20 us), `exact_no_nested` 0.08 ms (76 us) |
+| Realistic tree (1.1M items: 1,000,700 files + 100,020 dirs) | Build, private memory and cleanup queries | Build 1,861 ms, delta private 59.6 MiB (~57 B/item); `folder_sizes` 22.28 ms, `d1` 1.92 ms, `d2` 1.21 ms, `top50` 1.83 ms, `newest50` 6.13 ms, `temp_old` 14.10 ms, `excl_top50` 2.85 ms, `nm_exact` 0.38 ms |
+| Steady-state incremental updates and fuzzy (1M items) | 500 single-file updates at 15k dirty delta; fuzzy queries | 784 us total (1.6 us/update); fuzzy p50 0.47 ms, p95 10.77 ms, max 11.68 ms |
+| Parallel reads, 16 threads | `n = 1,600` concurrent queries on 250k items | 164 ms wall time (9,756 queries per second); p50 0.56 ms, p95 8.00 ms, p99 10.04 ms |
+| Index snapshot on disk (`GONAVO03`, with size and modified) | 250,000 items written, read back and counted | 16.0 MiB (about 67 bytes per item); write 197 ms, read 114 ms |
+| Input fuzzing | 10,000 random inputs for each of 7 parsers (about 70k calls) | 106 ms in total, no panics, no hangs |
+| Leak check under churn | 50 cycles of 3,000 USN operations (150,000 changes) | 148 ms in total; baseline `(50004, 12)` preserved exactly, no leaked slots |
+
+### Historical pre-v0.2.27 baseline
+
+Before size/date metadata and block masks were added, the median of three release runs gave 49.8 bytes per item (`R^2 = 0.9995`, 47.3 MB at 1.0M items) and `p50` 1.16 ms / `p95` 5.53 ms / `max` 6.81 ms on 1,000,016 items. Adding the 2-byte-per-item `grams` mask in v0.2.27 brought the alternating 3-run OLS fit from 49.1 B/item (v0.2.26) to 52.4 B/item (v0.2.27).
 
 ## 3. Installed service on live drives
 
@@ -130,6 +141,60 @@ Same-minute paired comparison inside `D:\Projects\gonavo` (`n = 5` each, v0.2.31
 | `launcher_window.rs` | 16.9 ms (1) | 21.3 ms (1) | Same file |
 | `main.rs` | 19.0 ms (4) | 30.1 ms (1) | `gonavo` includes gitignored `target/` paths ranked after `src\main.rs` |
 | `.rs` (`-n 100` / `-g *.rs`) | 16.8 ms (44) | 24.3 ms (37) | `gonavo` includes gitignored `.rs` files |
+
+## 5. v0.2.50 live CLI, release sizes and idle resources
+
+Measured on 2026-12-17 on the same Windows 11 laptop against the installed `v0.2.50` release (`Gonavo` service indexing `C:` and `D:` live).
+
+### Release sizes
+
+| Artifact | Exact size | Human size |
+|---|---:|---:|
+| `gonavo.exe` (CLI and service, `+crt-static`) | 3,691,520 bytes | 3.52 MiB (3.69 MB) |
+| `gonavo-launcher.exe` (search window, `+crt-static`) | 3,041,792 bytes | 2.90 MiB (3.04 MB) |
+| `Gonavo-Setup-v0.2.50-x64.exe` (Inno Setup installer) | 3,886,749 bytes | 3.71 MiB (3.89 MB) |
+| `Gonavo-Portable-v0.2.50-x64.zip` (portable archive) | 1,301,217 bytes | 1.24 MiB (1.30 MB) |
+
+### Live CLI queries (`n = 5` after 1 warmup, end-to-end wall clock)
+
+| Command | Median | Min / Max | Output |
+|---|---:|---:|---|
+| `gonavo q operator-contract.md -n 50` | 32.2 ms | 28.2 / 41.3 ms | 3 copies across `C:` and `D:` |
+| `gonavo q .mp4 -n 1000` | 84.8 ms | 74.8 / 90.3 ms | 585 files across `C:` and `D:` |
+| `gonavo q --in . launcher_window.rs` | 33.9 ms | 31.5 / 40.6 ms | 1 file |
+| `gonavo q --in . .rs -n 100` | 32.9 ms | 31.0 / 42.4 ms | 49 files |
+| `gonavo q bao cao .pdf --json` | 33.5 ms | 27.5 / 35.8 ms | 2 accented matches in ASCII JSON |
+| `gonavo q --in D:\ --files --sort size -n 50` | 33.7 ms | 25.5 / 35.8 ms | 50 largest files on `D:` |
+| `gonavo q --in D:\ --folders --max-depth 1 --sort size` | 37.7 ms | 34.9 / 43.0 ms | 18 top-level folders (recursive hard-link-deduplicated sizes) |
+| `gonavo q --in . in: Liquid Glass` | 57.5 ms | 53.6 / 63.2 ms | 8 files inside the repository |
+| `gonavo q in: liquid glass` (unscoped global) | 537.4 ms | 470.2 / 544.7 ms | 20 files across `C:` and `D:` |
+
+### Idle process resources
+
+Measured on 2026-12-17 (3-second CPU delta) for the installed `v0.2.50` processes, together with the paired `v0.2.48` vs `v0.2.49` 18-second idle-trim check captured earlier the same day after opening and hiding the search window:
+
+| Process and condition | Idle CPU (3 s) | Working Set | Private Commit | Shared GPU | Dedicated GPU | Handles |
+|---|---:|---:|---:|---:|---:|---:|
+| `gonavo.exe` (`v0.2.50` service, `C:` + `D:` live, warm right after CLI pass) | 0.0% | 91.6 MiB | 107.0 MiB | 0 B | 0 B | 148 |
+| `gonavo.exe` (`v0.2.50` service, settled idle) | 0.0% | 65.7 MiB | 107.6 MiB | 0 B | 0 B | 148 |
+| `gonavo-launcher.exe` (`v0.2.50`, hidden settled idle) | 0.0% | 12.4 MiB | 101.8 MiB | 0.7 MiB | 25.6 MiB | 958 |
+| `gonavo-launcher.exe` (`v0.2.48`, 18 s after hide, before lazy surfaces) | 0.0% | 162.4 MiB peak | 106.7 MiB | 41.7 MiB | - | 789 |
+| `gonavo-launcher.exe` (`v0.2.49`, 18 s after hide, after lazy surfaces and idle release) | 0.0% | 75.5 MiB peak | 74.7 MiB | 3.1 MiB | 17.9 MiB | 556 |
+
+## 6. Launcher UI at 144 Hz (v0.2.42 vs v0.2.43/v0.2.44)
+
+Measured on 2026-12-16 on the same Windows 11 laptop (96 DPI, `568x615` window, 144 Hz display, Light Liquid Glass on hardware GPU) comparing `gonavo-launcher.exe` before and after dirty-rect partial redraws and Direct2D/DirectWrite caching. CPU is summed across all process threads and expressed as a percentage of one CPU core.
+
+| Scenario | v0.2.42 | v0.2.43 / v0.2.44 | Reduction |
+|---|---:|---:|---:|
+| Hidden idle (2 s) | 0.0% (WS 64.1 MiB) | 0.0% (WS 65.1 MiB) | Kept at 0.0% |
+| Open and settle (1 s) | 71.8% (WS 174.7 MiB) | 30.4% (WS 91.8 MiB) | -57% CPU, -47% WS |
+| Static open with caret blink (2 s) | 3.1% to 56.7% | 0.0% | Near 0% |
+| Typing `Cargo.toml` (1.5 s) | 112.7% (WS 211.0 MiB) | 40.8% (WS 116.9 MiB) | -63% CPU, -45% WS |
+| Static open with results (2 s) | 1.6% to 20.2% | 0.0% | -100% |
+| Continuous hover across rows (2 s) | 81.0% to 106.5% | 20.5% | -75% to -80% |
+| Settle after hover (2 s) | 13.3% | 0.8% | -94% |
+| Scrolling list (1.5 s) | 34.0% | 4.0% | -89% |
 
 ## Reproduce
 

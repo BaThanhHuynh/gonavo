@@ -72,6 +72,7 @@ fn help_exposes_service_install_and_regular_query() {
     assert!(help.contains("gonavo uninstall"));
     assert!(help.contains("gonavo disable <"));
     assert!(help.contains("web-suggestions"));
+    assert!(help.contains("dictionary"));
     assert!(help.contains("update-check"));
     assert!(help.contains("query ["));
     assert!(help.contains("launch [Alt+Space]"));

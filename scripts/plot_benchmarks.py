@@ -190,8 +190,8 @@ def plot_scaling_and_1m_latency():
     ax = axes[0]
     style_axes(ax, "both")
     counts_k = np.array([100, 300, 600, 1000], dtype=float)
-    priv_mb = np.array([4.5, 14.5, 29.1, 47.3], dtype=float)
-    build_ms = [84, 316, 631, 1090]
+    priv_mb = np.array([5.4, 16.6, 34.6, 56.9], dtype=float)
+    build_ms = [217, 688, 1575, 2557]
 
     slope, intercept = np.polyfit(counts_k, priv_mb, 1)
     pred = slope * counts_k + intercept
@@ -210,10 +210,10 @@ def plot_scaling_and_1m_latency():
         label=f"OLS linear fit ({bytes_per_item:.1f} B/item, R^2 = {r2:.4f})",
     )
     ax.scatter(counts_k, priv_mb, s=48, color=BLUE, zorder=4, label="Measured Private Commit")
-    offsets = [(10, -10, "left"), (8, -11, "left"), (-8, 8, "right"), (-8, -13, "right")]
+    offsets = [(10, -5, "left"), (10, -11, "left"), (-8, 9, "right"), (6, 9, "right")]
     for cx, cy, bms, (ox, oy, ha) in zip(counts_k, priv_mb, build_ms, offsets):
         ax.annotate(
-            f"{cy:.1f} MB ({bms} ms)",
+            f"{cy:.1f} MiB ({bms} ms)",
             (cx, cy),
             xytext=(ox, oy),
             textcoords="offset points",
@@ -222,27 +222,27 @@ def plot_scaling_and_1m_latency():
             ha=ha,
         )
     ax.set_xlim(0, 1100)
-    ax.set_ylim(0, 60)
+    ax.set_ylim(0, 76)
     ax.set_xticks([0, 200, 400, 600, 800, 1000])
     ax.set_xticklabels(["0", "200k", "400k", "600k", "800k", "1.0M"])
     ax.set_xlabel("Indexed items (synthetic corpus)")
-    ax.set_ylabel("Delta Private Commit (MB)")
+    ax.set_ylabel("Delta Private Commit (MiB)")
     ax.set_title("(a) Memory Scaling and Index Build Time", loc="left", pad=8)
     ax.legend(loc="upper left", frameon=False, fontsize=8.2)
 
     ax = axes[1]
     style_axes(ax, "y")
     pcts = ["p50\n(Median)", "p95", "p99", "Max"]
-    vals = [1.16, 5.53, 6.44, 6.81]
+    vals = [0.11, 3.06, 3.49, 4.01]
     bars = ax.bar(pcts, vals, width=0.62, color=BLUE)
     ax.axhline(
-        16.67,
+        6.94,
         color=TEAL,
         linestyle="--",
         linewidth=1.4,
-        label="60 Hz frame budget (16.67 ms)",
+        label="144 Hz frame budget (6.94 ms)",
     )
-    ax.set_ylim(0, 21.5)
+    ax.set_ylim(0, 9.0)
     ax.set_ylabel("Query Latency (ms)")
     ax.set_title("(b) 1,000,016-Item Query Latency (n = 300)", loc="left", pad=8)
     for bar, val in zip(bars, vals):
@@ -260,7 +260,7 @@ def plot_scaling_and_1m_latency():
         else:
             ax.text(
                 bar.get_x() + bar.get_width() / 2,
-                val + 0.45,
+                val + 0.22,
                 f"{val:.2f} ms",
                 ha="center",
                 va="bottom",
@@ -271,7 +271,7 @@ def plot_scaling_and_1m_latency():
     ax.legend(loc="upper left", frameon=False, fontsize=8.2)
 
     fig.suptitle(
-        "Core Engine Scaling and 1M-Item Query Distribution (tests/extreme_bench.rs, Release)",
+        "Core Engine Scaling and 1M-Item Query Distribution (v0.2.50, Release)",
         x=0.07,
         y=0.95,
         ha="left",
@@ -281,8 +281,8 @@ def plot_scaling_and_1m_latency():
     fig.text(
         0.07,
         0.03,
-        "Scope: In-process Catalog + SearchIndex (no IPC/ACL). 1M benchmark: 20 rounds x 15 queries (nearest-rank percentiles).\n"
-        "Additional checks: 20,000-event USN storm in 12 ms; 16-thread parallel throughput 12,213 QPS (250k items); 10k adversarial fuzz 0 panics.",
+        "Scope: In-process Catalog + SearchIndex including size and modified metadata (no IPC/ACL). 1M benchmark: 20 rounds x 15 queries.\n"
+        "Additional checks: 20k USN storm 30 ms; 16-thread parallel 9,756 QPS (250k items); 100k-dir folder sizes 22.3 ms; 10k fuzz 0 panics.",
         fontsize=7.8,
         color=MUTED,
         linespacing=1.35,

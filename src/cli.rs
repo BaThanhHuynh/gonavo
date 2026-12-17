@@ -24,8 +24,8 @@ const HELP_EN: &str = "Finds apps, files and folders from the keyboard.
 Search (no administrator needed):
   gonavo query [words]...   Find files and folders by name, size or date. Short form: gonavo q
     .pdf .docx              Keep only files with these extensions
-    in: <text> [.docx]      Look inside documents (Office, text, code). Best effort: scans a
-                            limited set, Desktop, Documents and Downloads first
+    in: <text> [.docx]      Look inside documents (Office, text, code). Best effort: scans
+                            recently modified candidates in parallel (notes/Office first)
     --in <dir>              Limit search to one local NTFS folder
     --exclude <dir>         Skip a local NTFS folder and everything inside it (repeatable)
     -n, --limit <N>         Print at most N results (default 20, up to 1000 per drive)
@@ -61,7 +61,7 @@ Examples:
 Other commands:
   gonavo launch [Alt+Space]       Open the search window, optionally with a shortcut for this run
   gonavo update                   Install a newer version from GitHub Releases
-  gonavo enable <feature>...      Turn on web-suggestions or update-check for this account
+  gonavo enable <feature>...      Turn on web-suggestions, dictionary or update-check for this account
   gonavo disable <feature>...     Turn them off
   gonavo install                  Install the service and the search window (administrator)
   gonavo uninstall                Remove the service and the search window (administrator)
@@ -79,7 +79,7 @@ Tìm kiếm (không cần quyền quản trị):
   gonavo query [từ khóa]...   Tìm tệp và thư mục theo tên, dung lượng hoặc ngày sửa. Gõ tắt: gonavo q
     .pdf .docx                Chỉ giữ tệp có các phần mở rộng này
     in: <nội dung> [.docx]    Tìm chữ bên trong tài liệu (Office, văn bản, mã nguồn). Chỉ quét
-                              một phần, ưu tiên Desktop, Documents và Downloads
+                              một phần, ưu tiên ghi chú và tệp Office mới sửa, chạy song song
     --in <thư mục>            Giới hạn tìm kiếm trong một thư mục trên ổ NTFS cục bộ
     --exclude <thư mục>       Loại trừ một thư mục trên ổ NTFS và mọi mục bên trong (lặp lại được)
     -n, --limit <N>           In tối đa N kết quả (mặc định 20, tối đa 1000 mỗi ổ)
@@ -115,7 +115,7 @@ Ví dụ:
 Lệnh khác:
   gonavo launch [Alt+Space]       Mở cửa sổ tìm, có thể kèm phím tắt cho lượt chạy đó
   gonavo update                   Cài bản mới hơn từ GitHub Releases
-  gonavo enable <tính năng>...    Bật web-suggestions hoặc update-check cho tài khoản này
+  gonavo enable <tính năng>...    Bật web-suggestions, dictionary hoặc update-check cho tài khoản này
   gonavo disable <tính năng>...   Tắt các tính năng đó
   gonavo install                  Cài dịch vụ và cửa sổ tìm (cần quyền quản trị)
   gonavo uninstall                Gỡ dịch vụ và cửa sổ tìm (cần quyền quản trị)

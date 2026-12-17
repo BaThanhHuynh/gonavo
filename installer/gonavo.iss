@@ -89,12 +89,14 @@ begin
     'Gonavo has no accounts, telemetry, analytics or crash reporting. Your file index, search history, learned choices and settings stay on your PC.' + #13#10#13#10 +
     'Gonavo connects to the internet only in these cases:' + #13#10#13#10 +
     'Web search suggestions (on by default)' + #13#10 +
-    'After a short pause in typing, the text of a plain search is sent to Google''s suggestion service (suggestqueries.google.com). Calculations, paths, extension filters, in: searches and site keywords are never sent.' + #13#10#13#10 +
+    'After a short pause in typing, the text of a plain search is sent to Google''s suggestion service (suggestqueries.google.com). Calculations, paths, extension filters, in: searches, dictionary lookups and site keywords are never sent.' + #13#10#13#10 +
+    'Dictionary & Translate (on by default)' + #13#10 +
+    'Only when you type a dictionary prefix (dict, td, tr, define, ev, ve, en, vi) and no offline StarDict match is found in the dictionaries folder, the word or phrase is sent to translate.googleapis.com.' + #13#10#13#10 +
     'Update checks (on by default)' + #13#10 +
     'Once a day, and when you click Check for Updates, Gonavo asks the GitHub API (api.github.com) for the latest release.' + #13#10#13#10 +
     'Actions you choose' + #13#10 +
     'Opening a web result passes its address to your default browser. Installing an update downloads it from GitHub Releases.' + #13#10#13#10 +
-    'You can change both settings at any time in Gonavo Settings. Full privacy policy: https://github.com/qivarnq3g/gonavo#privacy';
+    'You can change these settings at any time in Gonavo Settings. Full privacy policy: https://github.com/qivarnq3g/gonavo#privacy';
 end;
 
 function CreatePrivacyCheckBox(const Caption: String; Top: Integer): TNewCheckBox;
