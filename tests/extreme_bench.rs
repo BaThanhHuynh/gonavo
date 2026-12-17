@@ -494,7 +494,6 @@ fn bench_memory_footprint_by_scale() {
 #[ignore]
 fn bench_1m_disk_cleanup_queries() {
     let mut catalog = build_synthetic_catalog(1_000_000);
-    // Assign realistic varying sizes and modified timestamps across 1M entries
     for i in 0..1_000_000u64 {
         let size = match i % 10_000 {
             0 => 500_000_000 + (i % 7) * 100_000_000,

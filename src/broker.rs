@@ -1906,7 +1906,6 @@ mod tests {
         );
         assert_eq!(decoded.query, "");
 
-        // Reject unconstrained empty query and invalid bounds
         assert!(!valid_request("\0query2\t20\ta\t\tn\t\t\t\t\t\t\t\t"));
         assert!(!valid_request("\0query2\t20\ta\te\tn\t\t\t\t\t\tD:\\\t\t"));
         assert!(!valid_request(
@@ -1916,7 +1915,6 @@ mod tests {
             "\0query2\t20\ta\t\tn\t\t\t\t\t0\tD:\\\t\tfoo"
         ));
 
-        // Encode/decode CliHit binary frame
         let mut frame = Vec::new();
         let p1: Vec<u16> = r"D:\Games\big.iso".encode_utf16().collect();
         frame.push(HIT_FLAG_SIZE);

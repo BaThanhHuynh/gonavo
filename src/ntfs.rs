@@ -1339,7 +1339,7 @@ mod tests {
 
     #[test]
     fn parses_mft_sizes_timestamps_ignores_ads_and_handles_extension_data() {
-        let unix_ts = 1_796_688_000u64; // 2026-12-08T00:00:00Z
+        let unix_ts = 1_796_688_000u64;
         let filetime = (WINDOWS_EPOCH_DIFF_SECS + unix_ts) * 10_000_000;
         assert_eq!(filetime_to_unix_secs(filetime), unix_ts as u32);
         assert_eq!(filetime_to_unix_secs(0), 0);
@@ -1348,7 +1348,6 @@ mod tests {
         let mut extensions = Vec::new();
         let mut ext_sizes = Vec::new();
 
-        // Resident file (42 bytes) + named ADS (should be ignored!)
         let mut resident = build_record(
             1,
             MFT_FLAG_IN_USE,
@@ -1369,7 +1368,6 @@ mod tests {
             &mut ext_sizes,
         );
 
-        // Non-resident big file (8.5 GiB) + secondary extent (lowest_vcn=100, size=0 should not overwrite!)
         let big_size = 9_126_805_504u64;
         let mut big = build_record(
             2,
@@ -1386,7 +1384,6 @@ mod tests {
         );
         process_raw_record(21, &mut big, &mut catalog, &mut extensions, &mut ext_sizes);
 
-        // Fragmented file whose unnamed $DATA lives in an extension record!
         let frag_id = (3u64 << 48) | 22;
         let mut frag_base = build_record(
             3,

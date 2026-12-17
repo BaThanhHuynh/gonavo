@@ -6675,7 +6675,7 @@ fn set_clipboard(hwnd: HWND, formats: Vec<(u32, Vec<u8>)>) -> bool {
     }
 }
 
-unsafe fn place_on_clipboard(format: u32, data: &[u8]) -> bool {
+pub(crate) unsafe fn place_on_clipboard(format: u32, data: &[u8]) -> bool {
     unsafe {
         let handle = GlobalAlloc(GMEM_MOVEABLE, data.len());
         if handle.is_null() {

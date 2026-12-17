@@ -211,7 +211,6 @@ impl<'a> Parser<'a> {
         if matches!(self.peek(), Some(Token::Caret)) {
             self.position += 1;
             self.has_op = true;
-            // Parse a signed exponent without making chained powers left-associative.
             let exponent = self.parse_unary()?;
             Some(base.powf(exponent))
         } else {

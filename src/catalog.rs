@@ -5626,7 +5626,6 @@ mod tests {
         catalog.insert_link(record_meta(25, 24, true, "target", 0, 1_790_000_000));
         catalog.insert_link(record_meta(26, 25, true, "release", 0, 1_790_000_000));
         catalog.insert_link(record_meta(27, 25, true, "deps", 0, 1_790_000_000));
-        // Hard-linked binary inside target\release and target\deps (1,000 bytes physical!)
         catalog.insert_link(record_meta(
             28,
             26,
@@ -5636,14 +5635,11 @@ mod tests {
             1_795_000_000,
         ));
         catalog.insert_link(record_meta(28, 27, false, "gonavo-abc.exe", 0, 0));
-        // Extensionless big file (3,000 bytes)
         catalog.insert_link(record_meta(29, 24, false, "BIGBLOB", 3_000, 1_720_000_000));
-        // Old temp file (2,000 bytes)
         catalog.insert_link(record_meta(30, 5, true, "Temp", 0, 1_600_000_000));
         catalog.insert_link(record_meta(31, 30, false, "old.vmrs", 2_000, 1_650_000_000));
         let index = catalog.search_index();
 
-        // 1. Top files by size with empty query (includes extensionless BIGBLOB!)
         let top_files: Vec<PathBuf> = index
             .query_filtered(
                 &catalog,
@@ -5670,7 +5666,6 @@ mod tests {
             ]
         );
 
-        // 2. Exclude Genshin Impact -> BIGBLOB becomes #1!
         let excluded_files: Vec<PathBuf> = index
             .query_filtered(
                 &catalog,
@@ -5696,19 +5691,16 @@ mod tests {
             ]
         );
 
-        // 3. Folder sizes deduplicate hard links (target = 1000, Projects = 4000, Games = 5000, Temp = 2000)
         let fsizes = catalog.folder_sizes(None, &[]);
         assert_eq!(fsizes.get(catalog.slot_of_id(25).unwrap()), 1_000);
         assert_eq!(fsizes.get(catalog.slot_of_id(23).unwrap()), 4_000);
         assert_eq!(fsizes.get(catalog.slot_of_id(20).unwrap()), 5_000);
         assert_eq!(fsizes.get(catalog.slot_of_id(30).unwrap()), 2_000);
 
-        // Folder sizes with Genshin excluded: Games becomes 0!
         let fsizes_ex = catalog.folder_sizes(None, &[21]);
         assert_eq!(fsizes_ex.get(catalog.slot_of_id(20).unwrap()), 0);
         assert_eq!(fsizes_ex.get(catalog.slot_of_id(23).unwrap()), 4_000);
 
-        // 4. Top-level folders (--max-depth 1 --folders --sort size)
         let top_dirs: Vec<PathBuf> = index
             .query_filtered(
                 &catalog,
@@ -5734,7 +5726,6 @@ mod tests {
             ]
         );
 
-        // 5. Filter by modified date (--older-than 1_715_000_000 --files --sort modified --reverse)
         let old_files: Vec<PathBuf> = index
             .query_filtered(
                 &catalog,
@@ -5781,7 +5772,6 @@ mod tests {
         catalog.insert_link(record_meta(27, 5, true, "web", 0, 1_700_000_000));
         catalog.insert_link(record_meta(28, 27, true, "node_modules", 0, 1_700_000_000));
         catalog.insert_link(record_meta(29, 28, false, "c.js", 5_000, 1_700_000_000));
-        // Dotfile exact match (must NOT treat .gitignore as extension filter!)
         catalog.insert_link(record_meta(30, 20, false, ".gitignore", 100, 1_700_000_000));
         catalog.insert_link(record_meta(
             31,
@@ -5851,7 +5841,6 @@ mod tests {
         ));
         let mut index = catalog.search_index();
 
-        // Rename via USN (size=0, modified=0) must preserve size and modified!
         assert!(catalog.apply(record(20, 5, false, "film.mkv", RENAME_NEW_NAME)));
         index.update(&mut catalog);
         let slot = catalog.slot_of_id(20).unwrap();

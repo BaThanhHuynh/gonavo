@@ -38,10 +38,10 @@ Press `Alt+Space` anywhere in Windows, type a few letters and press `Enter`. Gon
 ## Highlights
 
 - Instant file search on every NTFS drive. A small Windows service reads the NTFS Master File Table directly and follows the USN change journal, so new, renamed and deleted files show up within a fraction of a second, with no slow rescans.
-- Quick Switch in Open and Save dialogs. Press `Alt+Space` inside any standard Windows Open, Save or Select Folder dialog to jump straight to an open File Explorer tab or pick any file from your NTFS index, without DLL injection, hook hosts or clipboard pollution. In Save dialogs, picking a folder or file moves safely to that folder while keeping your typed filename.
+- Quick Switch. Press `Alt+Space` in standard Windows or WacOS Finder Open, Save or Select Folder dialogs to jump to a folder open in File Explorer or WacOS Finder, or search your NTFS index. Save dialogs keep the filename you typed.
 - Forgiving search. Initials and fragments work (`vsc` finds Visual Studio Code, `ae` finds Adobe After Effects), accents are optional (`bao cao` finds "Báo cáo"), a dotted extension filters by file type (`report .pdf`), and Gonavo remembers which result you chose for each search.
 - One box for everyday tasks. Calculate, convert units and number bases, look up and translate words (`dict`, `ev`, `ve`, `tr`, with offline StarDict support), open websites and folders, search YouTube, Google Maps, Wikipedia or GitHub, lock or restart the PC, drag files out, and search inside documents.
-- Works from the terminal. `gonavo q` searches the same live index in about 20 to 35 ms from any terminal, with `--in <dir>` folder scoping, up to 1,000 results per drive, ASCII-safe JSON output and grep-style exit codes for scripts and AI agents.
+- Works from the terminal. `gonavo q` searches the same live index in about 20 to 35 ms from any terminal, with `--in <dir>` folder scoping, up to 1,000 results per drive, ASCII-safe JSON output and grep-style exit codes for scripts and automation.
 - Respects Windows permissions. The service checks every result against your account's NTFS permissions, so a standard user only sees files that account is allowed to see.
 - Native and light. Built with Rust on Win32, Direct2D and Windows.UI.Composition: two executables of 2.9 to 3.5 MiB (3.0 to 3.7 MB, with a 3.7 MiB installer or 1.2 MiB portable zip), no .NET or Visual C++ runtime to install, and a Liquid Glass look that falls back to plain colors and software rendering on machines without blur or a GPU.
 - Speaks your language. English, Tiếng Việt, 简体中文, 日本語, Русский, 한국어, Español, Français and Deutsch, following the Windows display language by default.
@@ -315,14 +315,14 @@ Example `--json` output (non-ASCII characters escaped as `\uXXXX`):
 
 Plain output is UTF-8. PowerShell decodes the output of other programs with `[Console]::OutputEncoding`, which is a legacy code page on many PCs, so names with accents or other scripts can come out garbled when stored in a variable. Use `--json` with `ConvertFrom-Json` (`gonavo q bao cao .pdf --json | ConvertFrom-Json`), or run `[Console]::OutputEncoding = [Text.Encoding]::UTF8` first.
 
-### Scripts and AI agents
+### Scripting and automation
 
 `gonavo q` is built to complement, not replace, repository search tools:
 
 - Use `gonavo q` to locate files or folders across drives, search large directory trees, list files by extension, inspect disk usage (`--sort size`, `--max-depth 1`, `--min-size`, `--older-than`, `--exclude`, `--exact --no-nested`), match Vietnamese names without accents, or look inside Office documents (`--in <dir> in: <text> .docx`).
 - Keep using `ripgrep` or built-in glob and grep tools for `.gitignore`-aware path globs inside small repositories and regex content search inside source code.
 
-To let an AI coding agent know how to use it, add a line like this to its instructions file, such as `AGENTS.md`:
+The following example summarizes when to use the command in a project.
 
 ```text
 To find files or folders by name, size or date across drives or large directory trees (or audit disk usage without walking the disk), run `gonavo q [words] [.ext] [--in <dir>] [--exclude <dir>] [-n N] [--files | --folders] [--exact] [--no-nested] [--max-depth N] [--min-size <size>] [--older-than <age|date>] [--sort name|size|modified] [--reverse] [--json]` instead of Get-ChildItem, dir /s, robocopy or find. It queries a live NTFS index in milliseconds, computes recursive folder sizes in `--json`, and returns up to 1,000 matches per drive; exit status 1 means nothing matched. Use built-in glob and grep tools for .gitignore-aware globs and source-code content search inside a small repository.

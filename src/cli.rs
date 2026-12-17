@@ -1162,9 +1162,13 @@ fn describe(error: &io::Error) -> String {
         )
         .to_owned(),
         io::ErrorKind::InvalidInput => error.to_string(),
+        io::ErrorKind::PermissionDenied => format!(
+            "{} {error}",
+            say("Dịch vụ Gonavo không khả dụng do thiếu quyền truy cập.", "Access to the Gonavo service was denied.")
+        ),
         _ => format!(
             "{} {error}",
-            say("Không tìm được qua dịch vụ Gonavo.", "Searching through the Gonavo service failed.")
+            say("Dịch vụ Gonavo không trả được kết quả.", "Searching through the Gonavo service failed.")
         ),
     }
 }
@@ -1396,28 +1400,28 @@ mod tests {
     fn rank_hits_keeps_duplicates_above_two_above_twenty_and_noisy_paths() {
         let copies = vec![
             Hit {
-                path: PathBuf::from(r"C:\Users\me\.kiro\snapshots\b\operator-contract.md"),
+                path: PathBuf::from(r"C:\Users\me\.data\snapshots\b\operator-contract.md"),
                 folder: false,
                 size: None,
                 modified: None,
                 snippet: None,
             },
             Hit {
-                path: PathBuf::from(r"D:\AgentConfig\machine\operator-contract.md"),
+                path: PathBuf::from(r"D:\LocalConfig\machine\operator-contract.md"),
                 folder: false,
                 size: None,
                 modified: None,
                 snippet: None,
             },
             Hit {
-                path: PathBuf::from(r"C:\Users\me\.kiro\snapshots\a\operator-contract.md"),
+                path: PathBuf::from(r"C:\Users\me\.data\snapshots\a\operator-contract.md"),
                 folder: false,
                 size: None,
                 modified: None,
                 snippet: None,
             },
             Hit {
-                path: PathBuf::from(r"D:\AgentConfig\machine\operator-contract.md"),
+                path: PathBuf::from(r"D:\LocalConfig\machine\operator-contract.md"),
                 folder: false,
                 size: None,
                 modified: None,
@@ -1429,9 +1433,9 @@ mod tests {
         assert_eq!(
             paths,
             [
-                PathBuf::from(r"D:\AgentConfig\machine\operator-contract.md"),
-                PathBuf::from(r"C:\Users\me\.kiro\snapshots\a\operator-contract.md"),
-                PathBuf::from(r"C:\Users\me\.kiro\snapshots\b\operator-contract.md"),
+                PathBuf::from(r"D:\LocalConfig\machine\operator-contract.md"),
+                PathBuf::from(r"C:\Users\me\.data\snapshots\a\operator-contract.md"),
+                PathBuf::from(r"C:\Users\me\.data\snapshots\b\operator-contract.md"),
             ]
         );
 
@@ -1477,7 +1481,7 @@ mod tests {
 
     #[test]
     fn parses_new_cleanup_flags_sizes_and_dates() {
-        let now = 1_796_688_000u64; // 2026-12-08T00:00:00Z
+        let now = 1_796_688_000u64;
         let parsed = match parse_at(
             &args(&[
                 "--in",
@@ -1521,25 +1525,22 @@ mod tests {
         assert_eq!(parsed.min_size, Some(1_610_612_736));
         assert_eq!(parsed.max_size, Some(10 * 1024 * 1024 * 1024));
         assert_eq!(parsed.modified_before, Some((now - 30 * 86_400) as u32));
-        assert_eq!(parsed.modified_after, Some(1_767_225_600)); // 2026-01-01T00:00:00Z
+        assert_eq!(parsed.modified_after, Some(1_767_225_600));
         assert_eq!(parsed.sort, SortBy::Size);
         assert!(parsed.reverse);
         assert!(parsed.json);
 
-        // Date partition: older-than 2026-01-01 is 2025-12-31T23:59:59Z
         let older_date = match parse_at(&args(&["--older-than", "2026-01-01"]), now) {
             Ok(Request::Search(s)) => s,
             other => panic!("expected search, got {other:?}"),
         };
         assert_eq!(older_date.modified_before, Some(1_767_225_599));
 
-        // Exact + no-nested
         let exact = search(&["--folders", "--exact", "node_modules", "--no-nested"]);
         assert!(exact.exact);
         assert!(exact.no_nested);
         assert_eq!(exact.query, "node_modules");
 
-        // Rejects invalid inputs
         assert_eq!(
             parse_at(&args(&["--exact", "--folders"]), now),
             Err(ArgError::ExactNeedsQuery)
@@ -1569,8 +1570,8 @@ mod tests {
         assert_eq!(parse_size("512B").unwrap(), 512);
         assert_eq!(parse_size("2KB").unwrap(), 2048);
         assert_eq!(parse_size("2.5MB").unwrap(), 2_621_440);
-        assert!(parse_time_bound("2026-02-29", now, true).is_err()); // 2026 is not leap year
-        assert!(parse_time_bound("2024-02-29", now, false).is_ok()); // 2024 is leap year
+        assert!(parse_time_bound("2026-02-29", now, true).is_err());
+        assert!(parse_time_bound("2024-02-29", now, false).is_ok());
     }
 
     #[test]

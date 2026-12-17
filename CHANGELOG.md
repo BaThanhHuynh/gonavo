@@ -2,6 +2,80 @@
 
 Each version starts with a short summary, followed by a list of changes, written in every interface language: Vietnamese, English, Simplified Chinese, Japanese, Russian, Korean, Spanish, French and German. Gonavo shows the section that matches its interface language in Settings > Updates, and the release workflow publishes the same section on GitHub Releases.
 
+## v0.2.54
+
+### Tiếng Việt
+
+Tính năng chuyển nhanh (Quick Switch) nay hỗ trợ cả hộp thoại chuẩn của Windows và hộp thoại Mở, Lưu, Chọn thư mục của WacOS Finder.
+
+- Nhấn `Alt+Space` để xem các thư mục đang mở trong File Explorer và WacOS Finder. Gonavo ưu tiên cửa sổ vừa dùng, gộp các đường dẫn trùng nhau và bỏ qua thư mục chưa xác định được.
+- Trong WacOS Finder, `Enter` chọn tệp hoặc thư mục sau khi Gonavo kiểm tra thư mục đích. Trong hộp thoại Lưu, Gonavo chỉ chuyển thư mục và giữ nguyên tên tệp đã nhập, kể cả tên tiếng Việt có dấu.
+- Gonavo tạm dùng bộ nhớ tạm để chuyển đường dẫn cho WacOS Finder rồi khôi phục các định dạng có thể sao chép. Đường dẫn tạm thời không được thêm vào lịch sử bộ nhớ tạm.
+
+### English
+
+Quick Switch now supports Open, Save and Select Folder dialogs in WacOS Finder as well as standard Windows dialogs.
+
+- Press `Alt+Space` to see folders open in File Explorer and WacOS Finder, with the most recently used windows first. Gonavo merges duplicate paths and skips folders it cannot identify.
+- In WacOS Finder, `Enter` confirms a file or folder only after Gonavo checks the destination. In Save dialogs, it changes folders and keeps the filename you typed, including accented characters.
+- Gonavo briefly uses the clipboard to pass the path to WacOS Finder, then restores the formats it can copy. The temporary path stays out of clipboard history.
+
+### 简体中文
+
+快速切换（Quick Switch）现已支持 WacOS Finder 的“打开”、“保存”和“选择文件夹”对话框，同时保留对 Windows 标准对话框的支持。
+
+- 按 `Alt+Space` 可查看文件资源管理器和 WacOS Finder 中已打开的文件夹，最近使用的窗口排在前面。Gonavo 会合并重复路径，跳过无法确定位置的文件夹。
+- 在 WacOS Finder 中按 `Enter` 时，Gonavo 会先核对目标文件夹，再确认所选文件或文件夹。在“保存”对话框中，只会切换文件夹，保留输入的文件名，包括带重音符号的字符。
+- Gonavo 通过剪贴板将路径传给 WacOS Finder，随后恢复可复制的剪贴板格式。临时路径不会写入剪贴板历史记录。
+
+### 日本語
+
+クイック切替（Quick Switch）が、Windows 標準のダイアログに加え、WacOS Finder の「開く」「保存」「フォルダーの選択」にも対応しました。
+
+- `Alt+Space` を押すと、エクスプローラーと WacOS Finder で開いているフォルダーが、最近使ったウィンドウから順に並びます。同じパスはまとめ、場所を特定できないフォルダーは表示しません。
+- WacOS Finder で `Enter` を押すと、移動先を確認してからファイルやフォルダーの選択を確定します。「保存」ではフォルダーの移動だけを行い、アクセント記号を含むファイル名も入力したまま残します。
+- WacOS Finder にパスを渡す際にクリップボードを一時的に使用し、コピー可能な形式のデータを復元します。パスはクリップボードの履歴に残りません。
+
+### Русский
+
+Быстрый переход (Quick Switch) теперь работает в окнах «Открыть», «Сохранить» и «Выбор папки» как в Windows, так и в WacOS Finder.
+
+- Нажмите `Alt+Space`, чтобы увидеть открытые папки Проводника и WacOS Finder. Сначала идут окна, которыми пользовались недавно. Повторяющиеся пути объединяются, а папки с неопределённым путём пропускаются.
+- При нажатии `Enter` в WacOS Finder Gonavo проверяет целевую папку перед подтверждением выбора файла или папки. В окне «Сохранить» меняется только папка, а введённое имя файла сохраняется вместе с диакритическими знаками.
+- Gonavo ненадолго использует буфер обмена для передачи пути в WacOS Finder, затем восстанавливает данные в доступных для копирования форматах. Путь не попадает в журнал буфера обмена.
+
+### 한국어
+
+빠른 전환(Quick Switch)이 Windows 기본 대화 상자에 이어 WacOS Finder의 열기, 저장, 폴더 선택 대화 상자도 지원합니다.
+
+- `Alt+Space`를 누르면 파일 탐색기와 WacOS Finder에서 열어 둔 폴더가 최근에 사용한 창부터 표시됩니다. 중복 경로는 하나로 합치고 위치를 확인할 수 없는 폴더는 건너뜁니다.
+- WacOS Finder에서 `Enter`를 누르면 대상 폴더를 확인한 뒤 파일이나 폴더 선택을 확정합니다. 저장 대화 상자에서는 폴더만 바뀌며 발음 구별 기호를 포함한 파일 이름도 입력한 그대로 유지됩니다.
+- Gonavo는 클립보드를 잠시 사용해 WacOS Finder에 경로를 전달한 뒤 복사 가능한 형식의 데이터를 복원합니다. 임시 경로는 클립보드 기록에 남지 않습니다.
+
+### Español
+
+El cambio rápido (Quick Switch) ya funciona en los diálogos Abrir, Guardar y Seleccionar carpeta de WacOS Finder y en los diálogos estándar de Windows.
+
+- Pulsa `Alt+Space` para ver las carpetas abiertas en el Explorador de archivos y WacOS Finder. Las ventanas más recientes aparecen primero. Gonavo agrupa las rutas duplicadas y omite las carpetas que no puede identificar.
+- Al pulsar `Enter` en WacOS Finder, Gonavo comprueba la carpeta de destino antes de confirmar la selección del archivo o la carpeta. En Guardar, solo cambia de carpeta y conserva el nombre escrito, incluidas las tildes.
+- Gonavo usa el portapapeles un instante para enviar la ruta a WacOS Finder y luego restaura los formatos que puede copiar. La ruta temporal queda fuera del historial del portapapeles.
+
+### Français
+
+Le changement rapide (Quick Switch) prend désormais en charge les boîtes de dialogue Ouvrir, Enregistrer et Sélectionner un dossier de WacOS Finder en plus de celles de Windows.
+
+- Appuyez sur `Alt+Space` pour afficher les dossiers ouverts dans l’Explorateur de fichiers et WacOS Finder, en commençant par les fenêtres utilisées le plus récemment. Gonavo regroupe les chemins identiques et omet les dossiers qu’il ne peut pas identifier.
+- Dans WacOS Finder, la touche `Enter` confirme le choix du fichier ou du dossier après vérification du dossier de destination. Dans la boîte de dialogue Enregistrer, seul le dossier change. Le nom saisi conserve tous ses accents.
+- Gonavo utilise brièvement le presse-papiers pour transmettre le chemin à WacOS Finder, puis rétablit les formats qu’il a pu copier. Le chemin temporaire ne figure pas dans l’historique du presse-papiers.
+
+### Deutsch
+
+Der Schnellwechsel (Quick Switch) unterstützt jetzt neben den Windows-Standarddialogen auch die Dialoge „Öffnen“, „Speichern“ und „Ordner auswählen“ von WacOS Finder.
+
+- Mit `Alt+Space` sehen Sie die offenen Ordner aus dem Datei-Explorer und WacOS Finder. Die zuletzt verwendeten Fenster stehen oben. Gonavo fasst doppelte Pfade zusammen und lässt Ordner aus, deren Pfad sich nicht eindeutig bestimmen lässt.
+- Wenn Sie in WacOS Finder `Enter` drücken, prüft Gonavo vor dem Bestätigen der Datei- oder Ordnerauswahl den Zielordner. Im Dialog „Speichern“ wechselt nur der Ordner. Der eingegebene Dateiname bleibt samt Sonderzeichen erhalten.
+- Gonavo übergibt den Pfad kurz über die Zwischenablage an WacOS Finder und stellt danach die kopierbaren Formate wieder her. Der temporäre Pfad erscheint nicht im Zwischenablageverlauf.
+
 ## v0.2.53
 
 ### Tiếng Việt
@@ -1695,7 +1769,7 @@ Updates bei geöffnetem Gonavo sind jetzt zuverlässiger.
 Giờ có thể tìm tệp ngay từ dòng lệnh.
 
 - Gõ `gonavo q báo cáo .pdf` trong PowerShell, Command Prompt hay Windows Terminal để in các tệp khớp nhất, mỗi dòng một đường dẫn, không cần đặt từ khóa trong ngoặc kép. Bộ cài thêm Gonavo vào PATH nên lệnh chạy được trong các cửa sổ dòng lệnh mở sau khi cài, và gỡ mục này khi gỡ cài đặt.
-- `-n 1` chỉ in kết quả khớp nhất, `--files` hoặc `--folders` chỉ in tệp hoặc thư mục, còn `in:` tìm chữ bên trong tài liệu giống như cửa sổ tìm. `--json` in thêm kích thước và thời điểm sửa cho script và AI agent, và mã thoát cho biết có tìm thấy gì không.
+- `-n 1` chỉ in kết quả khớp nhất, `--files` hoặc `--folders` chỉ in tệp hoặc thư mục, còn `in:` tìm chữ bên trong tài liệu giống như cửa sổ tìm. `--json` in thêm kích thước và thời điểm sửa cho tập lệnh, còn mã thoát cho biết có tìm thấy gì không.
 - Kết quả chỉ gồm tệp và thư mục mà tài khoản đang dùng được phép mở. Thứ tự theo cùng quy tắc với cửa sổ tìm nhưng không dựa vào lịch sử sử dụng, nên script luôn nhận thứ tự ổn định. `gonavo --help` hiện hướng dẫn bằng tiếng Việt hoặc tiếng Anh theo ngôn ngữ giao diện.
 
 ### English
@@ -1703,7 +1777,7 @@ Giờ có thể tìm tệp ngay từ dòng lệnh.
 File search now works from the command line too.
 
 - Type `gonavo q report .pdf` in PowerShell, Command Prompt or Windows Terminal to print the best matching files, one path per line, with no quotes needed around the words. Setup adds Gonavo to PATH, so the command works in terminals opened after installing, and removes it again when you uninstall.
-- `-n 1` prints only the best match, `--files` or `--folders` keeps only files or folders, and `in:` looks inside documents just like the search window does. `--json` adds the size and modification time for scripts and AI agents, and the exit code tells whether anything was found.
+- `-n 1` prints only the best match, `--files` or `--folders` keeps only files or folders, and `in:` looks inside documents just like the search window does. `--json` adds the size and modification time for scripts, and the exit code tells whether anything was found.
 - Results only include files and folders your account can open. They follow the same ranking rules as the search window but leave out your usage history, so scripts get a stable order. `gonavo --help` explains everything in English or Vietnamese, following the interface language.
 
 ### 简体中文
@@ -1711,7 +1785,7 @@ File search now works from the command line too.
 现在也可以从命令行搜索文件。
 
 - 在 PowerShell、命令提示符或 Windows 终端中输入 `gonavo q report .pdf`，即可列出最匹配的文件，每行一个路径，搜索词无需加引号。安装程序会把 Gonavo 加入 PATH，安装后新打开的终端即可使用该命令；卸载时会将其移除。
-- `-n 1` 只显示最佳匹配，`--files` 或 `--folders` 只保留文件或文件夹，`in:` 与搜索窗口一样搜索文档中的文字。`--json` 会为脚本和 AI 代理附加文件大小和修改时间，退出代码表示是否找到了结果。
+- `-n 1` 只显示最佳匹配，`--files` 或 `--folders` 只保留文件或文件夹，`in:` 与搜索窗口一样搜索文档中的文字。`--json` 会为脚本附加文件大小和修改时间，退出代码表示是否找到了结果。
 - 结果只包含当前账户有权打开的文件和文件夹。排序规则与搜索窗口相同，但不参考使用记录，因此脚本得到的顺序是稳定的。`gonavo --help` 会根据界面语言以英语或越南语显示说明。
 
 ### 日本語
@@ -1719,7 +1793,7 @@ File search now works from the command line too.
 コマンド ラインからもファイルを検索できるようになりました。
 
 - PowerShell、コマンド プロンプト、Windows ターミナルで `gonavo q report .pdf` と入力すると、最も一致するファイルを 1 行に 1 つずつ表示します。検索語を引用符で囲む必要はありません。セットアップが Gonavo を PATH に追加するため、インストール後に開いたターミナルでコマンドを使え、アンインストール時には削除されます。
-- `-n 1` は最も一致する結果だけを表示し、`--files` または `--folders` はファイルまたはフォルダーだけに絞り込み、`in:` は検索ウィンドウと同じようにドキュメント内の文字を検索します。`--json` はスクリプトや AI エージェント向けにサイズと更新日時を付け、終了コードで見つかったかどうかを示します。
+- `-n 1` は最も一致する結果だけを表示し、`--files` または `--folders` はファイルまたはフォルダーだけに絞り込み、`in:` は検索ウィンドウと同じようにドキュメント内の文字を検索します。`--json` はスクリプト向けにサイズと更新日時を付け、終了コードで見つかったかどうかを示します。
 - 結果には現在のアカウントで開けるファイルとフォルダーだけが含まれます。並び順は検索ウィンドウと同じ規則ですが使用履歴は反映しないため、スクリプトでは常に安定した順序になります。`gonavo --help` は表示言語に合わせて英語またはベトナム語で説明を表示します。
 
 ### Русский
@@ -1727,7 +1801,7 @@ File search now works from the command line too.
 Искать файлы теперь можно и из командной строки.
 
 - Введите `gonavo q report .pdf` в PowerShell, командной строке или Windows Terminal, чтобы вывести наиболее подходящие файлы, по одному пути на строку; кавычки вокруг слов не нужны. Установщик добавляет Gonavo в PATH, поэтому команда работает в терминалах, открытых после установки, а при удалении эта запись убирается.
-- `-n 1` выводит только лучшее совпадение, `--files` или `--folders` оставляют только файлы или папки, а `in:` ищет текст внутри документов так же, как окно поиска. `--json` добавляет размер и время изменения для скриптов и ИИ-агентов, а код завершения показывает, найдено ли что-нибудь.
+- `-n 1` выводит только лучшее совпадение, `--files` или `--folders` оставляют только файлы или папки, а `in:` ищет текст внутри документов так же, как окно поиска. `--json` добавляет размер и время изменения для скриптов, а код завершения показывает, найдено ли что-нибудь.
 - В результаты попадают только файлы и папки, которые может открыть текущая учётная запись. Они упорядочены по тем же правилам, что и в окне поиска, но без учёта истории использования, поэтому порядок для скриптов стабилен. `gonavo --help` показывает справку на английском или вьетнамском в зависимости от языка интерфейса.
 
 ### 한국어
@@ -1735,7 +1809,7 @@ File search now works from the command line too.
 이제 명령줄에서도 파일을 검색할 수 있습니다.
 
 - PowerShell, 명령 프롬프트 또는 Windows 터미널에서 `gonavo q report .pdf`를 입력하면 가장 일치하는 파일을 한 줄에 하나씩 표시합니다. 검색어를 따옴표로 묶을 필요가 없습니다. 설치 프로그램이 Gonavo를 PATH에 추가하므로 설치 후 새로 연 터미널에서 명령을 사용할 수 있으며, 제거할 때 다시 삭제합니다.
-- `-n 1`은 가장 일치하는 결과만 표시하고, `--files` 또는 `--folders`는 파일 또는 폴더만 남기며, `in:`은 검색 창과 마찬가지로 문서 안의 텍스트를 검색합니다. `--json`은 스크립트와 AI 에이전트를 위해 크기와 수정 시간을 함께 출력하고, 종료 코드로 결과가 있는지 알려 줍니다.
+- `-n 1`은 가장 일치하는 결과만 표시하고, `--files` 또는 `--folders`는 파일 또는 폴더만 남기며, `in:`은 검색 창과 마찬가지로 문서 안의 텍스트를 검색합니다. `--json`은 스크립트용으로 크기와 수정 시간을 함께 출력하고, 종료 코드로 결과가 있는지 알려 줍니다.
 - 결과에는 현재 계정이 열 수 있는 파일과 폴더만 포함됩니다. 검색 창과 같은 규칙으로 정렬하되 사용 기록은 반영하지 않으므로 스크립트에서 항상 안정된 순서를 얻습니다. `gonavo --help`는 인터페이스 언어에 따라 영어 또는 베트남어로 설명을 표시합니다.
 
 ### Español
@@ -1743,7 +1817,7 @@ File search now works from the command line too.
 Ahora también puedes buscar archivos desde la línea de comandos.
 
 - Escribe `gonavo q report .pdf` en PowerShell, el Símbolo del sistema o Windows Terminal para mostrar los archivos que mejor coinciden, una ruta por línea, sin poner comillas alrededor de las palabras. El instalador añade Gonavo al PATH, de modo que el comando funciona en las terminales abiertas después de instalar, y lo quita al desinstalar.
-- `-n 1` muestra solo la mejor coincidencia y `--files` o `--folders` deja solo archivos o carpetas. Con `in:` se busca texto dentro de los documentos, igual que en la ventana de búsqueda. `--json` añade el tamaño y la fecha de modificación para scripts y agentes de IA, y el código de salida indica si se encontró algo.
+- `-n 1` muestra solo la mejor coincidencia y `--files` o `--folders` deja solo archivos o carpetas. Con `in:` se busca texto dentro de los documentos, igual que en la ventana de búsqueda. `--json` añade el tamaño y la fecha de modificación para scripts, y el código de salida indica si se encontró algo.
 - Los resultados solo incluyen archivos y carpetas que tu cuenta puede abrir. Se ordenan con las mismas reglas que en la ventana de búsqueda, pero sin tener en cuenta tu historial de uso, así que los scripts reciben un orden estable. `gonavo --help` lo explica todo en inglés o vietnamita, según el idioma de la interfaz.
 
 ### Français
@@ -1751,7 +1825,7 @@ Ahora también puedes buscar archivos desde la línea de comandos.
 La recherche de fichiers fonctionne désormais aussi en ligne de commande.
 
 - Tapez `gonavo q report .pdf` dans PowerShell, l’invite de commandes ou Windows Terminal pour afficher les fichiers qui correspondent le mieux, un chemin par ligne, sans guillemets autour des mots. Le programme d’installation ajoute Gonavo au PATH : la commande fonctionne dans les terminaux ouverts après l’installation, et cette entrée est retirée à la désinstallation.
-- `-n 1` n’affiche que le meilleur résultat, `--files` ou `--folders` ne garde que les fichiers ou les dossiers, et `in:` cherche du texte dans les documents, comme la fenêtre de recherche. `--json` ajoute la taille et la date de modification pour les scripts et les agents d’IA, et le code de sortie indique si quelque chose a été trouvé.
+- `-n 1` n’affiche que le meilleur résultat, `--files` ou `--folders` ne garde que les fichiers ou les dossiers, et `in:` cherche du texte dans les documents, comme la fenêtre de recherche. `--json` ajoute la taille et la date de modification pour les scripts, et le code de sortie indique si quelque chose a été trouvé.
 - Les résultats ne contiennent que les fichiers et dossiers que votre compte peut ouvrir. Ils sont classés selon les mêmes règles que dans la fenêtre de recherche, mais sans tenir compte de votre historique d’utilisation, afin que les scripts obtiennent un ordre stable. `gonavo --help` explique tout en anglais ou en vietnamien, selon la langue de l’interface.
 
 ### Deutsch
@@ -1759,7 +1833,7 @@ La recherche de fichiers fonctionne désormais aussi en ligne de commande.
 Die Dateisuche funktioniert jetzt auch über die Befehlszeile.
 
 - Geben Sie in PowerShell, der Eingabeaufforderung oder Windows Terminal `gonavo q report .pdf` ein, um die am besten passenden Dateien auszugeben, einen Pfad pro Zeile, ohne Anführungszeichen um die Suchwörter. Das Setup fügt Gonavo zum PATH hinzu, sodass der Befehl in Terminals funktioniert, die nach der Installation geöffnet werden, und entfernt den Eintrag bei der Deinstallation wieder.
-- `-n 1` gibt nur den besten Treffer aus, `--files` oder `--folders` behält nur Dateien oder Ordner, und `in:` sucht wie das Suchfenster Text in Dokumenten. `--json` liefert zusätzlich Größe und Änderungszeit für Skripte und KI-Agenten, und der Exit-Code zeigt, ob etwas gefunden wurde.
+- `-n 1` gibt nur den besten Treffer aus, `--files` oder `--folders` behält nur Dateien oder Ordner, und `in:` sucht wie das Suchfenster Text in Dokumenten. `--json` liefert zusätzlich Größe und Änderungszeit für Skripte, und der Exit-Code zeigt, ob etwas gefunden wurde.
 - Die Ergebnisse enthalten nur Dateien und Ordner, die Ihr Konto öffnen darf. Sie werden nach denselben Regeln wie im Suchfenster sortiert, aber ohne Ihren Nutzungsverlauf, damit Skripte eine stabile Reihenfolge erhalten. `gonavo --help` erklärt alles auf Englisch oder Vietnamesisch, passend zur Sprache der Oberfläche.
 
 ## v0.2.28
