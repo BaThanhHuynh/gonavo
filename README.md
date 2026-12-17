@@ -51,10 +51,13 @@ Gonavo runs on 64-bit (x64) Windows 11 and Windows 10 version 1809 or later; dev
 
 Download one edition from the [latest release](https://github.com/qivarnq3g/gonavo/releases/latest):
 
-| Edition | File | Best for |
+| Method | Edition / Source | Best for |
 |---|---|---|
-| Installer (recommended) | `Gonavo-Setup-<version>-x64.exe` | Everyday use, with instant file search running in the background from sign-in |
-| Portable | `Gonavo-Portable-<version>-x64.zip` | Trying Gonavo, or PCs where you cannot install software |
+| Setup installer (recommended) | `Gonavo-Setup-<version>-x64.exe` | Everyday use, with instant file search running in the background from sign-in |
+| PowerShell script | `install.ps1` | One-line silent install with SHA-256 verification |
+| WinGet (pending final merge) | `qivarnq3g.Gonavo` ([PR #509281](https://github.com/microsoft/winget-pkgs/pull/509281)) | Standard Windows Package Manager install once the validated PR is merged |
+| Scoop | `bucket/gonavo.json` (Portable) | Portable install with automatic updates and persisted `data` folder |
+| Portable zip | `Gonavo-Portable-<version>-x64.zip` | Trying Gonavo, or PCs where you cannot install software |
 
 ### Installer
 
@@ -67,6 +70,12 @@ To install from PowerShell instead, run the [install script](install.ps1). It do
 
 ```powershell
 irm https://raw.githubusercontent.com/qivarnq3g/gonavo/main/install.ps1 | iex
+```
+
+WinGet support (`qivarnq3g.Gonavo`) has passed Microsoft's automated validation and is awaiting final moderator merge in [`microsoft/winget-pkgs#509281`](https://github.com/microsoft/winget-pkgs/pull/509281). Once published, install with:
+
+```powershell
+winget install qivarnq3g.Gonavo
 ```
 
 ### Portable
