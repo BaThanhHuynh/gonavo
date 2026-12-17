@@ -1,35 +1,35 @@
 {
-    "version": "0.2.52",
-    "description": "Fast Windows 10/11 NTFS file indexer and keyboard launcher written in Rust (Portable edition)",
-    "homepage": "https://github.com/qivarnq3g/gonavo",
-    "license": "GPL-3.0-only",
-    "notes": [
-        "Scoop installs Gonavo Portable. Apps, actions, calculator, clipboard, dictionary and web search work as a standard user.",
-        "For full NTFS file search without installing the Windows service, run Gonavo.exe as administrator, or use the Setup installer / winget package."
-    ],
-    "architecture": {
-        "64bit": {
-            "url": "https://github.com/qivarnq3g/gonavo/releases/download/v0.2.52/Gonavo-Portable-v0.2.52-x64.zip",
-            "hash": "8f45f5f52d8e6ba23c4bd6d9a5de21a170d5e6a03329a941055889e2b57d4a9a"
-        }
-    },
-    "bin": "Gonavo.exe",
-    "shortcuts": [
-        [
-            "Gonavo.exe",
-            "Gonavo"
-        ]
-    ],
-    "persist": "data",
-    "checkver": "github",
-    "autoupdate": {
-        "architecture": {
-            "64bit": {
-                "url": "https://github.com/qivarnq3g/gonavo/releases/download/v$version/Gonavo-Portable-v$version-x64.zip"
-            }
-        },
-        "hash": {
-            "url": "$baseurl/SHA256SUMS.txt"
-        }
+  "version": "0.2.53",
+  "description": "Fast Windows 10/11 NTFS file indexer and keyboard launcher written in Rust (Portable edition)",
+  "homepage": "https://github.com/qivarnq3g/gonavo",
+  "license": "GPL-3.0-only",
+  "notes": [
+    "Scoop installs Gonavo Portable. Apps, actions, calculator, clipboard, dictionary and web search work as a standard user.",
+    "For full NTFS file search without installing the Windows service, run Gonavo.exe as administrator, or use the Setup installer / winget package."
+  ],
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/qivarnq3g/gonavo/releases/download/v0.2.53/Gonavo-Portable-v0.2.53-x64.zip",
+      "hash": "1a1d0defb598840e66e58187e4a4dbefb6099d3fc39350be7b37e0974ae321ce"
     }
+  },
+  "bin": "Gonavo.exe",
+  "shortcuts": [
+    [
+      "Gonavo.exe",
+      "Gonavo"
+    ]
+  ],
+  "persist": "data",
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/qivarnq3g/gonavo/releases/download/v$version/Gonavo-Portable-v$version-x64.zip"
+      }
+    },
+    "hash": {
+      "url": "$baseurl/SHA256SUMS.txt"
+    }
+  }
 }
