@@ -2,6 +2,7 @@ use crate::broker;
 use crate::calc;
 use crate::catalog::fold;
 use crate::content;
+use crate::dict;
 use crate::drag::{self, PendingDrag};
 use crate::fuzzy;
 use crate::glass::{Scene, Shape};
@@ -189,7 +190,8 @@ const CHIPS: [Category; 5] = [
     Category::Media,
     Category::Other,
 ];
-const GROUPS: [(Category, usize); 8] = [
+const GROUPS: [(Category, usize); 9] = [
+    (Category::Dict, 6),
     (Category::Application, 5),
     (Category::Action, 4),
     (Category::Bookmark, 3),
@@ -218,6 +220,7 @@ enum Category {
     Other,
     Web,
     Calc,
+    Dict,
 }
 
 impl Category {
@@ -228,6 +231,7 @@ impl Category {
             Kind::Web => Self::Web,
             Kind::Bookmark => Self::Bookmark,
             Kind::Calc => Self::Calc,
+            Kind::Dict => Self::Dict,
             Kind::Directory => Self::Folder,
             Kind::File => {
                 let extension = Path::new(&item.target)
@@ -260,6 +264,7 @@ impl Category {
             Self::Other => text.chip_other,
             Self::Web => text.chip_web,
             Self::Calc => text.chip_calc,
+            Self::Dict => text.search_dict_toggle,
         }
     }
 
@@ -271,7 +276,7 @@ impl Category {
             Self::Folder => text.chip_folder,
             Self::Image => text.chip_image,
             Self::Bookmark => text.chip_bookmark,
-            Self::Action | Self::Media | Self::Other | Self::Web | Self::Calc => "",
+            Self::Action | Self::Media | Self::Other | Self::Web | Self::Calc | Self::Dict => "",
         }
     }
 }
@@ -341,12 +346,18 @@ struct Work {
     recent: bool,
 }
 
+enum WebJob {
+    Suggest(u64, String, Language),
+    Dict(u64, String, dict::DictQuery, Language, bool),
+}
+
 enum Update {
     Apps(Vec<Candidate>),
     Bookmarks(Vec<Candidate>),
     Recent(Vec<Candidate>),
     Results(Work, Duration, io::Result<Vec<Candidate>>),
     Web(u64, String, Vec<String>),
+    Dict(u64, String, Vec<Candidate>),
     ReleaseStatus,
 }
 
@@ -597,8 +608,8 @@ struct Ui {
     outgoing: Sender<Work>,
     incoming: Receiver<Update>,
     updates: Sender<Update>,
-    web_outgoing: Sender<(u64, String, Language)>,
-    web_pending: RefCell<Option<(u64, String, Language)>>,
+    web_outgoing: Sender<WebJob>,
+    web_pending: RefCell<Option<WebJob>>,
     live_running: Arc<AtomicBool>,
     live_pending: Arc<AtomicBool>,
     live_wake: Sender<()>,
@@ -607,6 +618,8 @@ struct Ui {
     web_query: RefCell<String>,
     web_suggestions: RefCell<Vec<String>>,
     web_cache: RefCell<HashMap<String, Vec<String>>>,
+    dict_cache: RefCell<HashMap<String, Vec<Candidate>>>,
+    dict_loading: Cell<bool>,
     unavailable: Cell<bool>,
     pending_drag: RefCell<Option<PendingDrag>>,
     dragging: Cell<bool>,
@@ -686,7 +699,7 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("Invalid default hotkey"))?;
     let (outgoing, work) = mpsc::channel();
     let (updates, incoming) = mpsc::channel();
-    let (web_outgoing, web_work) = mpsc::channel::<(u64, String, Language)>();
+    let (web_outgoing, web_work) = mpsc::channel::<WebJob>();
     let (live_wake, live_woken) = mpsc::channel::<()>();
     let live_running = Arc::new(AtomicBool::new(false));
     let live_pending = Arc::new(AtomicBool::new(false));
@@ -797,6 +810,8 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         web_query: RefCell::new(String::new()),
         web_suggestions: RefCell::new(Vec::new()),
         web_cache: RefCell::new(HashMap::new()),
+        dict_cache: RefCell::new(HashMap::new()),
+        dict_loading: Cell::new(false),
         unavailable: Cell::new(false),
         pending_drag: RefCell::new(None),
         dragging: Cell::new(false),
@@ -886,12 +901,16 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
     let web_updates = updates.clone();
     thread::spawn(move || {
         while let Ok(job) = web_work.recv() {
-            let (generation, query, lang) = web_work.try_iter().last().unwrap_or(job);
-            let suggestions = web::suggest(&query, lang);
-            if web_updates
-                .send(Update::Web(generation, query, suggestions))
-                .is_err()
-            {
+            let job = web_work.try_iter().last().unwrap_or(job);
+            let update = match job {
+                WebJob::Suggest(generation, query, lang) => {
+                    Update::Web(generation, query.clone(), web::suggest(&query, lang))
+                }
+                WebJob::Dict(generation, raw_query, dq, lang, online) => {
+                    Update::Dict(generation, raw_query, dict::lookup(&dq, lang, online))
+                }
+            };
+            if web_updates.send(update).is_err() {
                 return;
             }
             unsafe { PostMessageW(handle as HWND, WORK_DONE, 0, 0) };
@@ -2098,6 +2117,8 @@ impl Ui {
             self.field_cache.borrow_mut().take();
             self.actions.replace(crate::actions::candidates(next_lang));
             self.web_cache.borrow_mut().clear();
+            self.dict_cache.borrow_mut().clear();
+            self.dict_loading.set(false);
             self.refresh_tray();
         }
         if let Some(wanted) = wanted
@@ -2332,6 +2353,8 @@ impl Ui {
             web.shrink_to_fit();
         }
         self.web_cache.borrow_mut().clear();
+        self.dict_cache.borrow_mut().clear();
+        self.dict_loading.set(false);
         self.row_cache.borrow_mut().clear();
         self.cell_cache.borrow_mut().clear();
         self.head_cache.borrow_mut().clear();
@@ -2438,6 +2461,7 @@ impl Ui {
             && self.chip.get().is_none()
             && !query.is_empty()
             && !content::is_content_query(query)
+            && !dict::is_dict_query(query)
             && crate::catalog::Query::parse(query).extensions.is_empty()
             && calc::evaluate(query).is_none()
             && direct_path_candidate(query).is_none()
@@ -2465,8 +2489,11 @@ impl Ui {
         self.web_query.replace(query.to_owned());
         self.web_suggestions.borrow_mut().clear();
         if self.trace.borrow().is_none() {
-            self.web_pending
-                .replace(Some((generation, query.to_owned(), self.lang.get())));
+            self.web_pending.replace(Some(WebJob::Suggest(
+                generation,
+                query.to_owned(),
+                self.lang.get(),
+            )));
             unsafe { SetTimer(self.hwnd.get(), WEB_DEBOUNCE_TIMER, WEB_DEBOUNCE_MS, None) };
         }
     }
@@ -2478,8 +2505,9 @@ impl Ui {
         let generation = self.generation.get().wrapping_add(1);
         self.generation.set(generation);
         self.latest_generation.store(generation, Ordering::Relaxed);
-        let query = self.query();
-        let query = query.trim();
+        let raw_query = self.query();
+        let query = raw_query.trim();
+        self.dict_loading.set(false);
         if query.is_empty() {
             self.cancel_web();
             self.web_query.borrow_mut().clear();
@@ -2496,6 +2524,51 @@ impl Ui {
                 Mode::Apps | Mode::Actions => {}
             }
             self.arrange(false);
+        } else if self.mode.get() == Mode::Search
+            && let Some(dq) = dict::DictQuery::parse(&raw_query)
+        {
+            self.cancel_web();
+            self.web_query.borrow_mut().clear();
+            self.web_suggestions.borrow_mut().clear();
+            self.finish_search();
+            let display_query = raw_query.trim_start().to_owned();
+            self.items_query.replace(display_query.clone());
+            self.unavailable.set(false);
+            self.chip.set(None);
+            if !dq.ready() {
+                self.found.borrow_mut().clear();
+                self.arrange(false);
+            } else {
+                let online = self.settings.borrow().dictionary;
+                let lang = self.lang.get();
+                let cache_key = format!(
+                    "{:?}:{}:{}:{}",
+                    dq.direction,
+                    fold(&dq.term),
+                    lang.code(),
+                    online
+                );
+                if let Some(cached) = self.dict_cache.borrow().get(&cache_key).cloned() {
+                    self.found.replace(cached);
+                    self.arrange(false);
+                } else {
+                    self.found.borrow_mut().clear();
+                    self.dict_loading.set(true);
+                    self.arrange(false);
+                    if self.trace.borrow().is_none() {
+                        self.web_pending.replace(Some(WebJob::Dict(
+                            generation,
+                            display_query,
+                            dq,
+                            lang,
+                            online,
+                        )));
+                        unsafe {
+                            SetTimer(self.hwnd.get(), WEB_DEBOUNCE_TIMER, WEB_DEBOUNCE_MS, None)
+                        };
+                    }
+                }
+            }
         } else if matches!(self.mode.get(), Mode::Apps | Mode::Actions) {
             self.cancel_web();
             self.web_query.borrow_mut().clear();
@@ -2726,6 +2799,31 @@ impl Ui {
                         self.arrange(self.unavailable.get());
                     }
                 }
+                Update::Dict(generation, raw_query, items) => {
+                    if !items.is_empty()
+                        && let Some(dq) = dict::DictQuery::parse(&raw_query)
+                    {
+                        let online = self.settings.borrow().dictionary;
+                        let key = format!(
+                            "{:?}:{}:{}:{}",
+                            dq.direction,
+                            fold(&dq.term),
+                            self.lang.get().code(),
+                            online
+                        );
+                        let mut cache = self.dict_cache.borrow_mut();
+                        if cache.len() >= 64 {
+                            cache.clear();
+                        }
+                        cache.insert(key, items.clone());
+                    }
+                    if generation == self.generation.get() {
+                        self.dict_loading.set(false);
+                        self.found.replace(items);
+                        self.items_query.replace(raw_query);
+                        self.arrange(false);
+                    }
+                }
                 Update::ReleaseStatus => self.sync_update(),
                 _ => {}
             }
@@ -2904,6 +3002,7 @@ impl Ui {
                     && !unavailable
                     && chip.is_none()
                     && !content::is_content_query(&query)
+                    && !dict::is_dict_query(&query)
                     && query.chars().count() >= 2
                     && calc::evaluate(&query).is_none()
                     && direct_path_candidate(&query).is_none()
@@ -2944,6 +3043,16 @@ impl Ui {
                     message = if let Some(cq) = content::ContentQuery::parse(&query) {
                         if !cq.ready() {
                             text.content_hint
+                        } else {
+                            text.no_results
+                        }
+                    } else if let Some(dq) = dict::DictQuery::parse(&query) {
+                        if !dq.ready() {
+                            text.dict_hint
+                        } else if self.dict_loading.get() {
+                            text.dict_loading
+                        } else if !self.settings.borrow().dictionary {
+                            text.dict_disabled
                         } else {
                             text.no_results
                         }
@@ -3004,7 +3113,10 @@ impl Ui {
         match self.mode.get() {
             Mode::Files => true,
             Mode::Apps | Mode::Actions => false,
-            Mode::Search => !self.items_query.borrow().is_empty(),
+            Mode::Search => {
+                let q = self.items_query.borrow();
+                !q.is_empty() && !dict::is_dict_query(&q)
+            }
         }
     }
 
@@ -3596,7 +3708,10 @@ impl Ui {
                         let target = item.target.clone();
                         thread::spawn(move || usage::record(&target));
                     }
-                    if !item.kind.is_link() && item.kind != Kind::Calc && !query.trim().is_empty() {
+                    if !item.kind.is_link()
+                        && !matches!(item.kind, Kind::Calc | Kind::Dict)
+                        && !query.trim().is_empty()
+                    {
                         self.learned.borrow_mut().add(&query, &item.target);
                         let target = item.target.clone();
                         thread::spawn(move || usage::record_learned(&query, &target));
@@ -3655,7 +3770,7 @@ impl Ui {
         let copied = match item.kind {
             Kind::File | Kind::Directory => launcher::file_location(&item)
                 .is_some_and(|path| copy_files_to_clipboard(hwnd, &[path.as_path()])),
-            Kind::Calc | Kind::Web | Kind::Bookmark => {
+            Kind::Calc | Kind::Dict | Kind::Web | Kind::Bookmark => {
                 copy_to_clipboard(hwnd, &item.target.to_string_lossy())
             }
             Kind::Application | Kind::Action => false,
@@ -3673,7 +3788,7 @@ impl Ui {
             return;
         };
         let text = match item.kind {
-            Kind::Calc | Kind::Web | Kind::Bookmark => {
+            Kind::Calc | Kind::Dict | Kind::Web | Kind::Bookmark => {
                 Some(item.target.to_string_lossy().into_owned())
             }
             _ => launcher::file_location(&item).map(|path| path.to_string_lossy().into_owned()),
@@ -3779,7 +3894,7 @@ impl Ui {
         let location = launcher::file_location(&item);
         let text = strings(self.lang.get());
         let open_label = match item.kind {
-            Kind::Calc => text.menu_copy_result,
+            Kind::Calc | Kind::Dict => text.menu_copy_result,
             Kind::Web | Kind::Bookmark => text.menu_open_browser,
             _ => text.menu_open,
         };
@@ -4884,7 +4999,7 @@ impl Ui {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
                 let title = fonts.layout(&utf16(&item.name), &fonts.title, width, 22.0)?;
-                if item.kind != Kind::Calc {
+                if !matches!(item.kind, Kind::Calc | Kind::Dict) {
                     for range in matched_ranges(&item.name, &self.items_query.borrow()) {
                         unsafe { title.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range) }?;
                     }
@@ -5714,6 +5829,7 @@ fn glyph_tile(key: &str) -> Option<(Symbol, u32)> {
         "glyph:web" => Some((Symbol::Globe, 0x0A84FF)),
         "glyph:bookmark" => Some((Symbol::Bookmark, 0xFF9F0A)),
         "glyph:calc" => Some((Symbol::Calculator, 0x636366)),
+        "glyph:dict" => Some((Symbol::Book, 0x5856D6)),
         _ if key.starts_with("glyph:") => Some((Symbol::Bolt, 0xAF52DE)),
         _ => None,
     }
@@ -5740,6 +5856,7 @@ fn icon_source(item: &Candidate) -> (String, Source) {
         Kind::Web => ("glyph:web".to_owned(), Source::Path(OsString::new())),
         Kind::Bookmark => ("glyph:bookmark".to_owned(), Source::Path(OsString::new())),
         Kind::Calc => ("glyph:calc".to_owned(), Source::Path(OsString::new())),
+        Kind::Dict => ("glyph:dict".to_owned(), Source::Path(OsString::new())),
         Kind::Application => (
             format!("app:{target}"),
             item.shell_item
@@ -6309,7 +6426,7 @@ fn reveal_target(hwnd: HWND, target: &Path) -> bool {
 }
 
 fn open_target(hwnd: HWND, item: &Candidate, lang: Language, confirm_actions: bool) -> bool {
-    if item.kind == Kind::Calc {
+    if matches!(item.kind, Kind::Calc | Kind::Dict) {
         return copy_to_clipboard(hwnd, &item.target.to_string_lossy());
     }
     if item.kind == Kind::Action {

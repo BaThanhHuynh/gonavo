@@ -2,6 +2,80 @@
 
 Each version starts with a short summary, followed by a list of changes, written in every interface language: Vietnamese, English, Simplified Chinese, Japanese, Russian, Korean, Spanish, French and German. Gonavo shows the section that matches its interface language in Settings > Updates, and the release workflow publishes the same section on GitHub Releases.
 
+## v0.2.50
+
+### Tiếng Việt
+
+Thêm tiện ích tích hợp Từ điển và dịch nhanh hai chiều (Anh - Việt và ngôn ngữ giao diện) viết thuần bằng Rust, kèm công tắc bật/tắt trong Cài đặt > Tìm kiếm và hỗ trợ đọc từ điển StarDict ngoại tuyến (`.ifo`, `.idx`, `.dict`, `.dict.dz`) tương thích GoldenDict mà không cần thêm hệ thống plugin hay runtime nặng.
+
+- Gõ `dict`, `td`, `tr`, `ev` (Anh -> Việt), `ve` (Việt -> Anh), `en` hoặc `vi` kèm từ hoặc cụm từ để xem ngay nghĩa chính, phiên âm IPA và các nhóm từ loại trực tiếp trong cửa sổ Gonavo; nhấn `Enter` hoặc `Ctrl+C` để sao chép nghĩa.
+- Hỗ trợ đọc từ điển StarDict ngoại tuyến đặt trong thư mục `dictionaries` cạnh `settings.ini` (tự giải nén khối `dictzip` `.dict.dz` bằng `flate2` có sẵn, ưu tiên dùng trước khi gọi mạng).
+- Thêm nhóm "Tiện ích tích hợp" với công tắc bật/tắt "Từ điển và dịch nhanh" trong Cài đặt > Tìm kiếm (và lệnh `gonavo enable/disable dictionary`), giữ 0 byte RAM nền khi không dùng và tự xóa bộ đệm tra từ sau 15 giây ẩn.
+
+### English
+
+Added a built-in, pure-Rust Dictionary & Translate extension supporting bidirectional lookups (English <-> Vietnamese and interface language), a toggle in Settings > Search, and offline StarDict dictionary support (`.ifo`, `.idx`, `.dict`, `.dict.dz`) compatible with GoldenDict without adding a heavy plugin runtime.
+
+- Type `dict`, `td`, `tr`, `ev` (EN -> VI), `ve` (VI -> EN), `en` or `vi` followed by a word or phrase to view the primary translation, IPA phonetics and part-of-speech entries directly in Gonavo; press `Enter` or `Ctrl+C` to copy any result.
+- Reads offline StarDict dictionaries placed in the `dictionaries` folder next to `settings.ini`, including random-access `.dict.dz` dictzip archives using the existing `flate2` dependency, preferring offline entries before any network lookup.
+- Added a "Built-in extensions" section with a "Dictionary & Translate" toggle in Settings > Search (and `gonavo enable/disable dictionary`), keeping 0 idle background RAM and clearing the lookup cache after 15 seconds hidden.
+
+### 简体中文
+
+新增纯 Rust 实现的内置“词典与快速翻译”扩展，支持双向查词（英语与越南语及界面语言），在设置 > 搜索中提供独立开关，并兼容 GoldenDict 使用的离线 StarDict 词典（`.ifo`、`.idx`、`.dict`、`.dict.dz`），无需引入沉重的插件运行时。
+
+- 输入 `dict`、`td`、`tr`、`ev`、`ve`、`en` 或 `vi` 加词语即可直接在 Gonavo 中查看释义、IPA 音标与词性分组，按 `Enter` 或 `Ctrl+C` 复制结果。
+- 支持读取放在 `settings.ini` 同级 `dictionaries` 文件夹中的离线 StarDict 词典（含 `.dict.dz` 分块压缩），优先返回离线结果。
+- 在设置 > 搜索中新增“内置扩展”分组与“词典与快速翻译”开关（支持 `gonavo enable/disable dictionary`），后台待机 0 内存占用，隐藏 15 秒后自动清空缓存。
+
+### 日本語
+
+重いプラグインランタイムを追加せず、純 Rust 製で双方向翻訳（英語とベトナム語および表示言語）に対応した内蔵拡張機能「辞書とクイック翻訳」を追加し、GoldenDict 互換のオフライン StarDict 辞書（`.ifo`・`.idx`・`.dict`・`.dict.dz`）と設定 > 検索のオン/オフ切り替えに対応しました。
+
+- `dict`・`td`・`tr`・`ev`・`ve`・`en`・`vi` に続けて単語やフレーズを入力すると、訳語・IPA 発音記号・品詞別の意味を Gonavo 内に直接表示し、`Enter` または `Ctrl+C` でコピーできます。
+- `settings.ini` と同じ場所の `dictionaries` フォルダに置いたオフライン StarDict 辞書（`.dict.dz` を含む）をオンライン検索より優先して読み込みます。
+- 設定 > 検索に「内蔵拡張機能」セクションと「辞書とクイック翻訳」スイッチ（および `gonavo enable/disable dictionary`）を追加し、非表示 15 秒後にキャッシュを解放します。
+
+### Русский
+
+Добавлено встроенное расширение на чистом Rust «Словарь и перевод» с двусторонним переводом, переключателем в Настройках > Поиск и поддержкой офлайн-словарей StarDict (`.ifo`, `.idx`, `.dict`, `.dict.dz`), совместимых с GoldenDict, без тяжёлой среды плагинов.
+
+- Введите `dict`, `td`, `tr`, `ev`, `ve`, `en` или `vi` и слово/фразу, чтобы увидеть перевод, транскрипцию IPA и значения по частям речи прямо в Gonavo; `Enter` или `Ctrl+C` копирует результат.
+- Поддерживаются офлайн-словари StarDict в папке `dictionaries` рядом с `settings.ini` (включая `.dict.dz` с поблочной распаковкой `dictzip`), с приоритетом перед сетевым запросом.
+- В Настройки > Поиск добавлен раздел «Встроенные расширения» с переключателем «Словарь и перевод» (и командой `gonavo enable/disable dictionary`); кэш очищается через 15 секунд в скрытом состоянии.
+
+### 한국어
+
+무거운 플러그인 런타임 없이 순수 Rust로 구현한 내장 확장 기능 "사전 및 빠른 번역"(양방향 번역)을 추가하고, 설정 > 검색의 토글과 GoldenDict 호환 오프라인 StarDict 사전(`.ifo`, `.idx`, `.dict`, `.dict.dz`) 읽기를 지원합니다.
+
+- `dict`, `td`, `tr`, `ev`, `ve`, `en`, `vi` 뒤에 단어 또는 문장을 입력하면 주요 뜻, IPA 발음 기호, 품사별 번역을 Gonavo 안에서 바로 확인하고 `Enter`나 `Ctrl+C`로 복사할 수 있습니다.
+- `settings.ini` 옆 `dictionaries` 폴더에 둔 오프라인 StarDict 사전(`.dict.dz` 포함)을 온라인 조회보다 먼저 검색합니다.
+- 설정 > 검색에 "내장 확장 기능" 섹션과 "사전 및 빠른 번역" 스위치를 추가했으며(`gonavo enable/disable dictionary` 지원), 숨김 15초 후 캐시를 비웁니다.
+
+### Español
+
+Se añadió la extensión integrada en Rust puro «Diccionario y traducción» con búsqueda bidireccional, interruptor en Configuración > Búsqueda y soporte para diccionarios StarDict sin conexión (`.ifo`, `.idx`, `.dict`, `.dict.dz`) compatibles con GoldenDict, sin añadir un entorno pesado de plugins.
+
+- Escribe `dict`, `td`, `tr`, `ev`, `ve`, `en` o `vi` seguido de una palabra o frase para ver la traducción, fonética IPA y categorías gramaticales en Gonavo; pulsa `Enter` o `Ctrl+C` para copiar.
+- Lee diccionarios StarDict sin conexión ubicados en la carpeta `dictionaries` junto a `settings.ini` (incluidos archivos `.dict.dz`), dándoles prioridad frente a la consulta en línea.
+- Se añadió la sección «Extensiones integradas» con el interruptor «Diccionario y traducción» en Configuración > Búsqueda (y `gonavo enable/disable dictionary`), limpiando la caché tras 15 segundos oculto.
+
+### Français
+
+Ajout d’une extension intégrée en Rust pur « Dictionnaire et traduction » prenant en charge la traduction bidirectionnelle, un interrupteur dans Paramètres > Recherche et les dictionnaires StarDict hors ligne (`.ifo`, `.idx`, `.dict`, `.dict.dz`) compatibles avec GoldenDict, sans moteur de plugins lourd.
+
+- Tapez `dict`, `td`, `tr`, `ev`, `ve`, `en` ou `vi` suivi d’un mot ou d’une expression pour afficher la traduction, la phonétique IPA et les catégories grammaticales dans Gonavo ; `Entrée` ou `Ctrl+C` copie le résultat.
+- Lit les dictionnaires StarDict hors ligne placés dans le dossier `dictionaries` à côté de `settings.ini` (y compris `.dict.dz`), en priorité avant toute requête réseau.
+- Ajout de la section « Extensions intégrées » avec l’interrupteur « Dictionnaire et traduction » dans Paramètres > Recherche (et `gonavo enable/disable dictionary`), avec vidage du cache après 15 secondes masqué.
+
+### Deutsch
+
+Integrierte reine Rust-Erweiterung „Wörterbuch & Übersetzen“ für bidirektionales Nachschlagen hinzugefügt, inklusive Schalter unter Einstellungen > Suche und Unterstützung für Offline-StarDict-Wörterbücher (`.ifo`, `.idx`, `.dict`, `.dict.dz`, kompatibel mit GoldenDict) ohne schwere Plugin-Laufzeit.
+
+- Tippe `dict`, `td`, `tr`, `ev`, `ve`, `en` oder `vi` gefolgt von einem Wort oder Satz, um Übersetzung, IPA-Lautschrift und Wortarten direkt in Gonavo anzuzeigen; `Enter` oder `Ctrl+C` kopiert das Ergebnis.
+- Liest Offline-StarDict-Wörterbücher im Ordner `dictionaries` neben `settings.ini` (einschließlich `.dict.dz`) vorrangig vor Online-Abfragen.
+- Abschnitt „Integrierte Erweiterungen“ mit Schalter „Wörterbuch & Übersetzen“ unter Einstellungen > Suche hinzugefügt (sowie `gonavo enable/disable dictionary`); der Cache wird nach 15 Sekunden im Hintergrund geleert.
+
 ## v0.2.49
 
 ### Tiếng Việt

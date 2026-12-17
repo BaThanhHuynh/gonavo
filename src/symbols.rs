@@ -31,6 +31,7 @@ pub enum Symbol {
     Copy,
     Download,
     Warning,
+    Book,
 }
 
 impl Symbol {
@@ -52,6 +53,7 @@ impl Symbol {
             Self::Copy => 13,
             Self::Download => 14,
             Self::Warning => 15,
+            Self::Book => 16,
         }
     }
 }
@@ -72,6 +74,7 @@ const COPY_BACK: &str =
     "M15.5 8.5 V5.5 A2 2 0 0 0 13.5 3.5 H5.5 A2 2 0 0 0 3.5 5.5 V13.5 A2 2 0 0 0 5.5 15.5 H8.5";
 const DOWNLOAD: &str = "M12 3.5 V14 M7.5 9.5 L12 14 L16.5 9.5 M4 15 V18 A2.5 2.5 0 0 0 6.5 20.5 H17.5 A2.5 2.5 0 0 0 20 18 V15";
 const WARNING: &str = "M13.92 6.62 L19.36 16.32 A2.2 2.2 0 0 1 17.44 19.6 L6.56 19.6 A2.2 2.2 0 0 1 4.64 16.32 L10.08 6.62 A2.2 2.2 0 0 1 13.92 6.62 Z M12 9.6 V13.6";
+const BOOK: &str = "M3.5 6.5 A2.5 2.5 0 0 1 6 4 H10 A2 2 0 0 1 12 6 V19.5 A2 2 0 0 0 10 17.5 H3.5 Z M20.5 6.5 A2.5 2.5 0 0 0 18 4 H14 A2 2 0 0 0 12 6 V19.5 A2 2 0 0 1 14 17.5 H20.5 Z";
 
 fn circle(cx: f32, cy: f32, r: f32) -> String {
     let (left, right) = (cx - r, cx + r);
@@ -152,6 +155,7 @@ fn spec(symbol: Symbol) -> (String, String) {
         ),
         Symbol::Download => (DOWNLOAD.to_owned(), String::new()),
         Symbol::Warning => (WARNING.to_owned(), circle(12.0, 16.6, 1.15)),
+        Symbol::Book => (BOOK.to_owned(), String::new()),
     }
 }
 
@@ -377,7 +381,7 @@ pub struct Cache {
     factory: ID2D1Factory,
     squircle: ID2D1PathGeometry,
     round: ID2D1StrokeStyle,
-    glyphs: [Option<Glyph>; 16],
+    glyphs: [Option<Glyph>; 17],
     sheen: ID2D1LinearGradientBrush,
     rim: ID2D1LinearGradientBrush,
     bodies: HashMap<[u32; 4], ID2D1LinearGradientBrush>,
@@ -674,7 +678,7 @@ mod tests {
         D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1CreateFactory,
     };
 
-    const ALL: [Symbol; 16] = [
+    const ALL: [Symbol; 17] = [
         Symbol::Apps,
         Symbol::Folder,
         Symbol::Bolt,
@@ -691,6 +695,7 @@ mod tests {
         Symbol::Copy,
         Symbol::Download,
         Symbol::Warning,
+        Symbol::Book,
     ];
 
     #[test]

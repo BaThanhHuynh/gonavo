@@ -114,6 +114,7 @@ pub struct Settings {
     pub hotkey: String,
     pub excluded: String,
     pub web_suggestions: bool,
+    pub dictionary: bool,
     pub update_check: bool,
     pub confirm_actions: bool,
     pub language: LanguageSetting,
@@ -128,6 +129,7 @@ impl Default for Settings {
             hotkey: DEFAULT_HOTKEY.to_owned(),
             excluded: String::new(),
             web_suggestions: true,
+            dictionary: true,
             update_check: true,
             confirm_actions: true,
             language: LanguageSetting::Auto,
@@ -167,6 +169,9 @@ impl Settings {
                 }
                 "web_suggestions" => {
                     settings.web_suggestions = value != "0" && !value.eq_ignore_ascii_case("false");
+                }
+                "dictionary" => {
+                    settings.dictionary = value != "0" && !value.eq_ignore_ascii_case("false");
                 }
                 "update_check" => {
                     settings.update_check = value != "0" && !value.eq_ignore_ascii_case("false");
@@ -212,10 +217,11 @@ impl Settings {
 
     pub fn render(&self) -> String {
         format!(
-            "hotkey={}\nexcluded={}\nweb_suggestions={}\nupdate_check={}\nconfirm_actions={}\nlanguage={}\ntheme={}\nglass_style={}\nlive_glass={}\n",
+            "hotkey={}\nexcluded={}\nweb_suggestions={}\ndictionary={}\nupdate_check={}\nconfirm_actions={}\nlanguage={}\ntheme={}\nglass_style={}\nlive_glass={}\n",
             self.hotkey,
             self.excluded,
             if self.web_suggestions { 1 } else { 0 },
+            if self.dictionary { 1 } else { 0 },
             if self.update_check { 1 } else { 0 },
             if self.confirm_actions { 1 } else { 0 },
             self.language.code(),
@@ -245,6 +251,7 @@ impl Settings {
     pub fn set_feature(&mut self, name: &str, enabled: bool) -> bool {
         let flag = match name {
             "web-suggestions" => &mut self.web_suggestions,
+            "dictionary" => &mut self.dictionary,
             "update-check" => &mut self.update_check,
             _ => return false,
         };
@@ -271,7 +278,7 @@ pub fn data_dir() -> Option<PathBuf> {
         .map(|root| PathBuf::from(root).join("Gonavo"))
 }
 
-fn path() -> Option<PathBuf> {
+pub(crate) fn path() -> Option<PathBuf> {
     data_dir().map(|root| root.join("settings.ini"))
 }
 
@@ -370,6 +377,7 @@ mod tests {
             hotkey: "Ctrl+Space".to_owned(),
             excluded: "EF".to_owned(),
             web_suggestions: false,
+            dictionary: false,
             update_check: false,
             confirm_actions: false,
             language: LanguageSetting::Fixed(Language::Ja),
@@ -419,9 +427,13 @@ mod tests {
     fn switches_network_features_by_their_command_names() {
         let mut settings = Settings::default();
         assert!(settings.set_feature("web-suggestions", false));
+        assert!(settings.set_feature("dictionary", false));
         assert!(settings.set_feature("update-check", false));
         assert!(!settings.web_suggestions);
+        assert!(!settings.dictionary);
         assert!(!settings.update_check);
+        assert!(settings.set_feature("dictionary", true));
+        assert!(settings.dictionary);
         assert!(settings.set_feature("update-check", true));
         assert!(settings.update_check);
         assert!(!settings.set_feature("web_suggestions", true));

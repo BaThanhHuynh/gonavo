@@ -34,6 +34,7 @@ pub enum Kind {
     Web,
     Bookmark,
     Calc,
+    Dict,
 }
 
 impl Kind {
@@ -425,7 +426,7 @@ pub fn file_location(item: &Candidate) -> Option<PathBuf> {
             }
             None
         }
-        Kind::Action | Kind::Web | Kind::Bookmark | Kind::Calc => None,
+        Kind::Action | Kind::Web | Kind::Bookmark | Kind::Calc | Kind::Dict => None,
     }
 }
 
@@ -595,7 +596,12 @@ pub fn ranked_with<'a>(
                 0
             };
             let noise = match item.kind {
-                Kind::Application | Kind::Action | Kind::Web | Kind::Bookmark | Kind::Calc => 0,
+                Kind::Application
+                | Kind::Action
+                | Kind::Web
+                | Kind::Bookmark
+                | Kind::Calc
+                | Kind::Dict => 0,
                 Kind::File | Kind::Directory => path_noise(Path::new(&item.target)),
             };
             let learned_tier = if boost >= 100 {

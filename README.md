@@ -109,6 +109,7 @@ Restart, shut down, sign out and Empty Recycle Bin ask for confirmation by defau
 | `https://...`, `www.example.com` | The website, ready to open |
 | `D:\Projects`, `%appdata%`, `~\Downloads` | The folder or file at that path |
 | `yt`, `maps`, `wiki` or `gh`, then your text | A search on YouTube, Google Maps, Wikipedia (in your interface language) or GitHub |
+| `dict`, `td`, `tr`, `ev`, `ve`, `en` or `vi`, then your text | Built-in bidirectional dictionary and translation (English <-> Vietnamese and interface language), plus offline StarDict dictionaries placed in the `dictionaries` folder. `Enter` copies the result |
 | Part of a bookmark's title or address | Bookmarks from Microsoft Edge, Google Chrome, Cốc Cốc, Brave and Vivaldi, in every profile |
 
 Searching inside files reads them only when you ask, skips Windows, program and build folders, and stops at 20 matches, so it keeps no content index in memory.
@@ -144,7 +145,7 @@ Right-click a result, or press `Shift+F10`, for Open file location, Copy, Copy p
 Open Settings with `Ctrl+,` or from the tray icon.
 
 - General: the shortcut that opens Gonavo, the interface language, the theme (Auto following Windows, Dark, or Light), the glass appearance, an optional live glass background switch for Liquid Glass (off by default), starting at Windows sign-in, and whether system actions ask for confirmation. The appearance can be Liquid Glass (the default, with both Light and Dark refracting glass), Standard Glass, or Lite, which turns blur off for longer battery life and low-end graphics.
-- Search: the drives to search, web search suggestions, and the status of the indexing service.
+- Search: the drives to search, web search suggestions, built-in extensions (Dictionary & Translate), and the status of the indexing service.
 - Updates: automatic update checks, the newest release and its release notes.
 
 Settings are stored in `%APPDATA%\Gonavo`, or in the `data` folder of the portable edition. Gonavo also adapts to Windows high-contrast themes and to every display scale.
@@ -157,11 +158,12 @@ Gonavo connects to the internet only in these cases:
 
 | When | What is sent, and where | How to turn it off |
 |---|---|---|
-| Web search suggestions, on by default | After a short pause in typing, the text of a plain search is sent to Google's suggestion service (`suggestqueries.google.com`). Calculations, paths, extension filters, `in:` searches and site keywords are never sent | Settings > Search > Web search suggestions |
+| Web search suggestions, on by default | After a short pause in typing, the text of a plain search is sent to Google's suggestion service (`suggestqueries.google.com`). Calculations, paths, extension filters, `in:` searches, dictionary lookups and site keywords are never sent | Settings > Search > Web search suggestions |
+| Dictionary & Translate, on by default | Only when you type a dictionary prefix (`dict`, `td`, `tr`, `ev`, `ve`, `en`, `vi`) and no offline StarDict match is found in the `dictionaries` folder, the word or phrase is sent to `translate.googleapis.com` | Settings > Search > Dictionary & Translate |
 | Update checks, on by default | Once a day, and when you click Check for Updates, Gonavo asks the GitHub API (`api.github.com`) for the latest release | Settings > Updates > Check for updates automatically |
 | Actions you choose | Opening a web result passes its address to your default browser. Installing an update downloads it from GitHub Releases | Not needed |
 
-Setup shows this notice before it installs and lets you turn off web suggestions, update checks or both for your Windows account. Silent installs, the PowerShell installer and built-in updates keep your current settings. You can also turn both off from any terminal with `gonavo disable web-suggestions update-check`, and `enable` turns them back on.
+Setup shows this notice before it installs and lets you turn off web suggestions, update checks or both for your Windows account. Silent installs, the PowerShell installer and built-in updates keep your current settings. You can also toggle network features from any terminal with `gonavo disable web-suggestions dictionary update-check`, and `enable` turns them back on.
 
 Browser bookmarks are read from the local browser profile folders when the search window opens, are never sent anywhere, and are dropped from memory 15 seconds after the window closes. Update status (the last check time, the newest release found and its notes) is kept in `update.ini` next to `settings.ini`.
 

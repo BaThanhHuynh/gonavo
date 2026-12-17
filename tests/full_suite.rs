@@ -403,6 +403,12 @@ fn full_i18n_all_nine_languages_complete_and_non_empty() {
             confirm_restart,
             confirm_shutdown,
             confirm_signout,
+            search_dict_title,
+            search_dict_note,
+            search_dict_toggle,
+            dict_hint,
+            dict_loading,
+            dict_disabled,
         } = *strings(lang);
         let fields = [
             placeholder,
@@ -538,6 +544,12 @@ fn full_i18n_all_nine_languages_complete_and_non_empty() {
             confirm_restart,
             confirm_shutdown,
             confirm_signout,
+            search_dict_title,
+            search_dict_note,
+            search_dict_toggle,
+            dict_hint,
+            dict_loading,
+            dict_disabled,
         ];
         for field in fields {
             assert!(!field.trim().is_empty(), "empty field in {lang:?}");
@@ -597,6 +609,7 @@ fn full_menu_settings_and_update_helpers() {
                     hotkey: "Ctrl+Space".to_owned(),
                     excluded: "DE".to_owned(),
                     web_suggestions: false,
+                    dictionary: false,
                     update_check: false,
                     confirm_actions: false,
                     language: lang_setting,

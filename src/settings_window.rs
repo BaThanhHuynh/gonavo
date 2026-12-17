@@ -107,6 +107,7 @@ enum Switch {
     LiveGlass,
     Drive(char),
     WebSuggestions,
+    Dictionary,
     UpdateCheck,
 }
 
@@ -1555,6 +1556,39 @@ impl Window {
         y = self.heading(
             painter,
             pal,
+            text.search_dict_title,
+            text.search_dict_note,
+            (x0, x1),
+            y + 18.0,
+        );
+        let bottom = self.group(painter, pal, x0, x1, y, &[ICON_ROW_H]);
+        let row = rect(x0, y, x1, bottom);
+        let middle = (row.top + row.bottom) / 2.0;
+        let saved = painter.zoom(row, self.press(Hit::Toggle(Switch::Dictionary)));
+        painter.tile(
+            rect(x0 + 10.0, middle - 11.0, x0 + 32.0, middle + 11.0),
+            Symbol::Book,
+            0x5856D6,
+        );
+        painter.text(
+            text.search_dict_toggle,
+            &self.fonts.body,
+            rect(x0 + 42.0, row.top, x1 - 60.0, row.bottom),
+            pal.text,
+        );
+        painter.restore(&saved);
+        let area = self.toggle(
+            painter,
+            pal,
+            row,
+            Switch::Dictionary,
+            self.settings.dictionary,
+        );
+        push_visible(hits, Hit::Toggle(Switch::Dictionary), area);
+        y = bottom;
+        y = self.heading(
+            painter,
+            pal,
             text.search_service_title,
             "",
             (x0, x1),
@@ -2364,6 +2398,7 @@ impl Window {
             Switch::LiveGlass => self.settings.live_glass,
             Switch::Drive(letter) => !self.settings.excluded.contains(letter),
             Switch::WebSuggestions => self.settings.web_suggestions,
+            Switch::Dictionary => self.settings.dictionary,
             Switch::UpdateCheck => self.settings.update_check,
         }
     }
@@ -2698,6 +2733,20 @@ fn click(hwnd: HWND, x: i32, y: i32) {
                 with(|window| {
                     window.settings = settings;
                     window.animate(Switch::WebSuggestions);
+                });
+            }
+        }
+        Hit::Toggle(Switch::Dictionary) => {
+            let Some((mut settings, owner)) =
+                with(|window| (window.settings.clone(), window.owner))
+            else {
+                return;
+            };
+            settings.dictionary = !settings.dictionary;
+            if commit(&settings, owner) {
+                with(|window| {
+                    window.settings = settings;
+                    window.animate(Switch::Dictionary);
                 });
             }
         }
