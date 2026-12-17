@@ -2348,14 +2348,14 @@ impl Ui {
             bookmarks.shrink_to_fit();
         }
         self.bookmarks_at.set(None);
+        self.paint_cache.borrow_mut().take();
         {
             let mut icons = self.icons.borrow_mut();
-            icons.retain(|key, _| key.starts_with("glyph:") || key.starts_with("app:"));
+            icons.clear();
             icons.shrink_to_fit();
         }
         if let Some(scene) = self.scene.borrow().as_ref() {
-            scene.release_backdrop();
-            scene.trim();
+            scene.release_idle();
         }
         broker::compact_heap();
     }

@@ -2,6 +2,71 @@
 
 Each version starts with a short summary, followed by a list of changes, written in every interface language: Vietnamese, English, Simplified Chinese, Japanese, Russian, Korean, Spanish, French and German. Gonavo shows the section that matches its interface language in Settings > Updates, and the release workflow publishes the same section on GitHub Releases.
 
+## v0.2.49
+
+### Tiếng Việt
+
+Giảm lượng bộ nhớ GPU chia sẻ và bộ nhớ cam kết của trình khởi chạy khi ẩn nền, đồng thời tránh tạo sẵn hiệu ứng mờ `HostBackdropBrush` khi không sử dụng chế độ Kính thường.
+
+- Tạo lười bề mặt vẽ chính (`CompositionDrawingSurface`) và chổi mờ `HostBackdropBrush` của `Scene`, chỉ cấp phát khi thực sự vẽ hoặc bật chế độ Kính thường.
+- Khi trình khởi chạy ẩn quá 15 giây (`trim_idle_memory`), giải phóng thêm bề mặt vẽ chính, bộ đệm bút vẽ Direct2D (`PaintCache`) và các bitmap biểu tượng GPU trước khi gọi `ClearResources` và `IDXGIDevice3::Trim()`.
+
+### English
+
+Reduced shared GPU memory and committed memory held by the launcher while idle in the background, and avoided eagerly creating the `HostBackdropBrush` blur pipeline when Standard Glass is not active.
+
+- Lazily created the main `CompositionDrawingSurface` and Standard Glass `HostBackdropBrush` in `Scene` only when drawing or when Standard Glass is enabled.
+- Extended the 15-second idle trim (`trim_idle_memory`) to release the main drawing surface, Direct2D `PaintCache` resources and GPU icon bitmaps before calling `ClearResources` and `IDXGIDevice3::Trim()`.
+
+### 简体中文
+
+降低启动器在后台隐藏时的共享 GPU 内存与已提交内存占用，并在未启用标准玻璃模式时避免预先创建 `HostBackdropBrush` 模糊管线。
+
+- 在 `Scene` 中按需延迟创建主绘制表面（`CompositionDrawingSurface`）和标准玻璃使用的 `HostBackdropBrush`。
+- 扩展隐藏 15 秒后的空闲清理（`trim_idle_memory`），在调用 `ClearResources` 与 `IDXGIDevice3::Trim()` 前同步释放主绘制表面、Direct2D `PaintCache` 资源与 GPU 图标位图。
+
+### 日本語
+
+バックグラウンド待機時のランチャーによる共有 GPU メモリおよびコミット済みメモリの消費を削減し、スタンダードグラス未使用時の `HostBackdropBrush` 先行生成を省きました。
+
+- `Scene` のメイン描画サーフェス（`CompositionDrawingSurface`）とスタンダードグラス用 `HostBackdropBrush` を、実際に描画または有効化した時点で遅延生成するようにしました。
+- 15 秒間の非表示トリム（`trim_idle_memory`）で、`ClearResources` と `IDXGIDevice3::Trim()` の前にメイン描画サーフェス・Direct2D `PaintCache`・GPU アイコンビットマップも解放するようにしました。
+
+### Русский
+
+Снижено потребление общей видеопамяти GPU и выделенной памяти лаунчера в фоновом режиме, а также убрано преждевременное создание эффекта `HostBackdropBrush`, когда режим «Обычное стекло» не используется.
+
+- Основная поверхность рисования (`CompositionDrawingSurface`) и кисть размытия `HostBackdropBrush` в `Scene` теперь создаются лениво только при отрисовке или включении «Обычного стекла».
+- Очистка после 15 секунд простоя (`trim_idle_memory`) дополнительно освобождает основную поверхность, кэш Direct2D (`PaintCache`) и GPU-текстуры иконок перед вызовом `ClearResources` и `IDXGIDevice3::Trim()`.
+
+### 한국어
+
+백그라운드 대기 시 런처의 공유 GPU 메모리와 커밋 메모리 점유를 줄이고, 일반 글래스 모드가 비활성일 때 `HostBackdropBrush` 블러 파이프라인을 미리 만들지 않도록 개선했습니다.
+
+- `Scene`의 기본 그리기 표면(`CompositionDrawingSurface`)과 일반 글래스용 `HostBackdropBrush`를 실제 그리기 또는 활성화 시점에 지연 생성하도록 변경했습니다.
+- 15초 유휴 정리(`trim_idle_memory`)에서 `ClearResources`와 `IDXGIDevice3::Trim()` 호출 전에 기본 그리기 표면, Direct2D `PaintCache`, GPU 아이콘 비트맵까지 함께 해제하도록 확장했습니다.
+
+### Español
+
+Se redujo la memoria GPU compartida y la memoria confirmada del lanzador en reposo en segundo plano, y se evitó crear de forma anticipada el desenfoque `HostBackdropBrush` cuando el modo Vidrio estándar no está activo.
+
+- La superficie principal (`CompositionDrawingSurface`) y el pincel `HostBackdropBrush` de `Scene` ahora se crean bajo demanda solo al dibujar o al activar Vidrio estándar.
+- La limpieza tras 15 segundos oculto (`trim_idle_memory`) libera además la superficie principal, los recursos Direct2D de `PaintCache` y los mapas de bits GPU de iconos antes de llamar a `ClearResources` e `IDXGIDevice3::Trim()`.
+
+### Français
+
+Réduction de la mémoire GPU partagée et de la mémoire engagée du lanceur lorsqu’il est masqué en arrière-plan, sans créer inutilement l’effet `HostBackdropBrush` lorsque le mode Verre standard n’est pas actif.
+
+- Création différée de la surface principale (`CompositionDrawingSurface`) et du pinceau `HostBackdropBrush` dans `Scene` uniquement lors du dessin ou de l’activation du Verre standard.
+- Le nettoyage après 15 secondes d’inactivité (`trim_idle_memory`) libère désormais aussi la surface principale, le cache Direct2D (`PaintCache`) et les textures GPU d’icônes avant d’appeler `ClearResources` et `IDXGIDevice3::Trim()`.
+
+### Deutsch
+
+Reduziert den geteilten GPU-Speicher und den zugesicherten Arbeitsspeicher des Launchers im ausgeblendeten Leerlauf und vermeidet das vorzeitige Erstellen von `HostBackdropBrush`, wenn Standard-Glas nicht aktiv ist.
+
+- Die Hauptzeichenfläche (`CompositionDrawingSurface`) und der `HostBackdropBrush` in `Scene` werden nun erst bei Bedarf beim Zeichnen oder Aktivieren von Standard-Glas erstellt.
+- Die Bereinigung nach 15 Sekunden Leerlauf (`trim_idle_memory`) gibt zusätzlich die Hauptzeichenfläche, Direct2D-`PaintCache`-Ressourcen und GPU-Symbol-Bitmaps vor `ClearResources` und `IDXGIDevice3::Trim()` frei.
+
 ## v0.2.48
 
 ### Tiếng Việt

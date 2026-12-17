@@ -77,15 +77,15 @@ pub struct Scene {
     _target: DesktopWindowTarget,
     graphics: CompositionGraphicsDevice,
     dxgi: RefCell<Option<IDXGIDevice3>>,
-    _surface: CompositionDrawingSurface,
+    surface: RefCell<Option<(CompositionDrawingSurface, ICompositionDrawingSurfaceInterop)>>,
     root: ContainerVisual,
     layers: Vec<Layer>,
+    frost_brush: RefCell<Option<CompositionBrush>>,
     lens_visual: SpriteVisual,
     lens_surface: RefCell<Option<(CompositionDrawingSurface, ICompositionDrawingSurfaceInterop)>>,
     backdrop_gen: Cell<u64>,
     drawn_glass: RefCell<Option<(u64, Frame)>>,
     content: SpriteVisual,
-    interop: ICompositionDrawingSurfaceInterop,
     size: (i32, i32),
     frost_params: (f32, f32),
     presence: Cell<Option<(f32, f32, Vector2)>>,
@@ -118,7 +118,6 @@ impl Scene {
         root.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
         target.SetRoot(&root)?;
         let children = root.Children()?;
-        let frost = frost(&compositor, FROST, VIBRANCE)?;
         let mut built = Vec::with_capacity(layers);
         for _ in 0..layers {
             let visual = compositor.CreateContainerVisual()?;
@@ -126,7 +125,6 @@ impl Scene {
             visual.SetClip(&compositor.CreateGeometricClipWithGeometry(&geometry)?)?;
             visual.SetIsVisible(false)?;
             let blur = compositor.CreateSpriteVisual()?;
-            blur.SetBrush(&frost)?;
             blur.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
             let tint = compositor.CreateColorBrush()?;
             let cover = compositor.CreateSpriteVisual()?;
@@ -152,14 +150,6 @@ impl Scene {
                 .cast::<ICompositorInterop>()?
                 .CreateGraphicsDevice(&d2d)
         }?;
-        let surface = graphics.CreateDrawingSurface(
-            Size {
-                Width: width as f32,
-                Height: height as f32,
-            },
-            DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            DirectXAlphaMode::Premultiplied,
-        )?;
         let lens_visual = compositor.CreateSpriteVisual()?;
         lens_visual.SetSize(Vector2 {
             X: width as f32,
@@ -168,28 +158,26 @@ impl Scene {
         lens_visual.SetIsVisible(false)?;
         children.InsertAtTop(&lens_visual)?;
         let content = compositor.CreateSpriteVisual()?;
-        content.SetBrush(&compositor.CreateSurfaceBrushWithSurface(&surface)?)?;
         content.SetSize(Vector2 {
             X: width as f32,
             Y: height as f32,
         })?;
         children.InsertAtTop(&content)?;
-        let interop = surface.cast()?;
         Ok(Self {
             _queue: queue,
             compositor,
             _target: target,
             graphics,
             dxgi: RefCell::new(dxgi),
-            _surface: surface,
+            surface: RefCell::new(None),
             root,
             layers: built,
+            frost_brush: RefCell::new(None),
             lens_visual,
             lens_surface: RefCell::new(None),
             backdrop_gen: Cell::new(0),
             drawn_glass: RefCell::new(None),
             content,
-            interop,
             size: (width, height),
             frost_params: (FROST, VIBRANCE),
             presence: Cell::new(None),
@@ -200,17 +188,40 @@ impl Scene {
         })
     }
 
+    fn ensure_frost(&self) -> Result<()> {
+        if self.frost_brush.borrow().is_some() {
+            return Ok(());
+        }
+        let brush = frost(&self.compositor, self.frost_params.0, self.frost_params.1)?;
+        for layer in &self.layers {
+            layer.blur.SetBrush(&brush)?;
+        }
+        self.frost_brush.replace(Some(brush));
+        Ok(())
+    }
+
+    fn clear_frost(&self) {
+        if self.frost_brush.borrow_mut().take().is_some() {
+            for layer in &self.layers {
+                let _ = layer.blur.SetBrush(None);
+            }
+        }
+    }
+
     pub fn set_frost(&mut self, blur_radius: f32, vibrance: f32) -> Result<()> {
         if (self.frost_params.0 - blur_radius).abs() < 0.05
             && (self.frost_params.1 - vibrance).abs() < 0.01
         {
             return Ok(());
         }
-        let brush = frost(&self.compositor, blur_radius, vibrance)?;
-        for layer in &self.layers {
-            layer.blur.SetBrush(&brush)?;
-        }
         self.frost_params = (blur_radius, vibrance);
+        if self.frost_brush.borrow().is_some() {
+            let brush = frost(&self.compositor, blur_radius, vibrance)?;
+            for layer in &self.layers {
+                layer.blur.SetBrush(&brush)?;
+            }
+            self.frost_brush.replace(Some(brush));
+        }
         Ok(())
     }
 
@@ -218,12 +229,14 @@ impl Scene {
         if self.size == (width, height) {
             return Ok(());
         }
-        unsafe {
-            self.interop.Resize(SIZE {
-                cx: width,
-                cy: height,
-            })
-        }?;
+        if let Some((_, interop)) = self.surface.borrow().as_ref() {
+            unsafe {
+                interop.Resize(SIZE {
+                    cx: width,
+                    cy: height,
+                })
+            }?;
+        }
         self.content.SetSize(Vector2 {
             X: width as f32,
             Y: height as f32,
@@ -239,10 +252,13 @@ impl Scene {
     }
 
     pub fn set_glass(&mut self, index: usize, shape: Option<Shape>) -> Result<()> {
-        let layer = &mut self.layers[index];
-        if layer.shape == shape {
+        if self.layers[index].shape == shape {
             return Ok(());
         }
+        if shape.is_some() {
+            self.ensure_frost()?;
+        }
+        let layer = &mut self.layers[index];
         match shape {
             Some(shape) => {
                 let size = Vector2 {
@@ -265,6 +281,9 @@ impl Scene {
             None => layer.visual.SetIsVisible(false)?,
         }
         layer.shape = shape;
+        if self.layers.iter().all(|l| l.shape.is_none()) {
+            self.clear_frost();
+        }
         Ok(())
     }
 
@@ -328,6 +347,8 @@ impl Scene {
         self.dxgi.replace(dxgi);
         self.lens.replace(None);
         self.hide_lens_layer();
+        let _ = self.content.SetBrush(None);
+        self.surface.replace(None);
         self.surface_valid.set(false);
         self.backdrop_gen
             .set(self.backdrop_gen.get().wrapping_add(1));
@@ -446,6 +467,41 @@ impl Scene {
         self.hide_lens_layer();
     }
 
+    pub fn release_idle(&self) {
+        self.release_backdrop();
+        let _ = self.content.SetBrush(None);
+        self.surface.replace(None);
+        self.surface_valid.set(false);
+        if self.layers.iter().all(|l| l.shape.is_none()) {
+            self.clear_frost();
+        }
+        self.trim();
+    }
+
+    fn ensure_content_interop(&self) -> Result<ICompositionDrawingSurfaceInterop> {
+        if let Some((_, interop)) = self.surface.borrow().as_ref() {
+            return Ok(interop.clone());
+        }
+        let surface = self.graphics.CreateDrawingSurface(
+            Size {
+                Width: self.size.0 as f32,
+                Height: self.size.1 as f32,
+            },
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            DirectXAlphaMode::Premultiplied,
+        )?;
+        self.content
+            .SetBrush(&self.compositor.CreateSurfaceBrushWithSurface(&surface)?)?;
+        self.content.SetSize(Vector2 {
+            X: self.size.0 as f32,
+            Y: self.size.1 as f32,
+        })?;
+        let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
+        self.surface.replace(Some((surface, interop.clone())));
+        self.surface_valid.set(false);
+        Ok(interop)
+    }
+
     fn hide_lens_layer(&self) {
         let _ = self.lens_visual.SetIsVisible(false);
         let _ = self.lens_visual.SetBrush(None);
@@ -557,6 +613,7 @@ impl Scene {
                 }
             }
         }
+        let interop = self.ensure_content_interop()?;
         let region = if self.surface_valid.get() {
             match dirty {
                 Some(r) => {
@@ -586,8 +643,8 @@ impl Scene {
         };
         let mut offset = POINT::default();
         let context: ID2D1DeviceContext = match region {
-            Some(rect) => unsafe { self.interop.BeginDraw(Some(&rect), &mut offset) }?,
-            None => unsafe { self.interop.BeginDraw(None, &mut offset) }?,
+            Some(rect) => unsafe { interop.BeginDraw(Some(&rect), &mut offset) }?,
+            None => unsafe { interop.BeginDraw(None, &mut offset) }?,
         };
         let painted = match region {
             Some(rect) => {
@@ -621,7 +678,7 @@ impl Scene {
                 paint(&context)
             }
         };
-        let ended = unsafe { self.interop.EndDraw() };
+        let ended = unsafe { interop.EndDraw() };
         let result = painted.and(ended);
         if result.is_ok() && region.is_none() {
             self.surface_valid.set(true);
