@@ -171,15 +171,16 @@ Measured on 2026-12-17 on the same Windows 11 laptop against the installed `v0.2
 
 ### Idle process resources
 
-Measured on 2026-12-17 (3-second CPU delta) for the installed `v0.2.50` processes, together with the paired `v0.2.48` vs `v0.2.49` 18-second idle-trim check captured earlier the same day after opening and hiding the search window:
+Measured on 2026-12-17 (3-second CPU delta) for the installed `v0.2.50` processes, together with the paired `v0.2.48` vs `v0.2.49` 18-second idle-trim check captured earlier the same day after opening and hiding the search window. Windows Task Manager's Memory column reports active private working set (`Working Set - Private`), which drops sharply when `compact_heap()` (service) or `trim_idle_memory()` (launcher) trims unused pages to Windows standby memory, while `Private Commit` reflects the full reserved index and process memory:
 
-| Process and condition | Idle CPU (3 s) | Working Set | Private Commit | Shared GPU | Dedicated GPU | Handles |
-|---|---:|---:|---:|---:|---:|---:|
-| `gonavo.exe` (`v0.2.50` service, `C:` + `D:` live, warm right after CLI pass) | 0.0% | 91.6 MiB | 107.0 MiB | 0 B | 0 B | 148 |
-| `gonavo.exe` (`v0.2.50` service, settled idle) | 0.0% | 65.7 MiB | 107.6 MiB | 0 B | 0 B | 148 |
-| `gonavo-launcher.exe` (`v0.2.50`, hidden settled idle) | 0.0% | 12.4 MiB | 101.8 MiB | 0.7 MiB | 25.6 MiB | 958 |
-| `gonavo-launcher.exe` (`v0.2.48`, 18 s after hide, before lazy surfaces) | 0.0% | 162.4 MiB peak | 106.7 MiB | 41.7 MiB | - | 789 |
-| `gonavo-launcher.exe` (`v0.2.49`, 18 s after hide, after lazy surfaces and idle release) | 0.0% | 75.5 MiB peak | 74.7 MiB | 3.1 MiB | 17.9 MiB | 556 |
+| Process and condition | Idle CPU (3 s) | Task Manager Memory (`WS - Private`) | Total Working Set | Private Commit | Shared GPU | Dedicated GPU | Handles |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `gonavo.exe` (`v0.2.50` service, after `compact_heap` idle trim / light queries) | 0.0% | 0.1 to 13.5 MB | - | ~107 MiB | 0 B | 0 B | 148 |
+| `gonavo.exe` (`v0.2.50` service, warm right after full CLI pass) | 0.0% | 72.9 to 80.6 MiB | 75.1 to 91.6 MiB | 107.0 to 108.0 MiB | 0 B | 0 B | 148 |
+| `gonavo.exe` (`v0.2.50` service, settled idle without re-trim) | 0.0% | - | 65.7 MiB | 107.6 MiB | 0 B | 0 B | 148 |
+| `gonavo-launcher.exe` (`v0.2.50`, hidden settled idle) | 0.0% | 5.9 MiB (30.4 to 40.2 MiB right after open/hide) | 11.4 to 12.4 MiB | 101.8 to 107.4 MiB | 0.7 MiB | 25.6 MiB | 958 |
+| `gonavo-launcher.exe` (`v0.2.48`, 18 s after hide, before lazy surfaces) | 0.0% | - | 162.4 MiB peak | 106.7 MiB | 41.7 MiB | - | 789 |
+| `gonavo-launcher.exe` (`v0.2.49`, 18 s after hide, after lazy surfaces and idle release) | 0.0% | - | 75.5 MiB peak | 74.7 MiB | 3.1 MiB | 17.9 MiB | 556 |
 
 ## 6. Launcher UI at 144 Hz (v0.2.42 vs v0.2.43/v0.2.44)
 

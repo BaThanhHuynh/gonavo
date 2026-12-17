@@ -169,25 +169,34 @@ Browser bookmarks are read from the local browser profile folders when the searc
 
 ## Performance
 
-Measured on one Windows 11 laptop with two NVMe SSDs:
+Measured on one Windows 11 laptop with two NVMe SSDs (`C:` and `D:`, about 1.5 million items) in v0.2.50 (2026-12-17):
 
-| Test | Gonavo | Everything 1.4.1.1032 |
+| Metric | Measurement (v0.2.50) | Scope |
+|---|---|---|
+| Core search latency (1,000,016 synthetic items) | `p50` 0.11 ms, `p95` 3.06 ms, `max` 4.01 ms | `tests/extreme_bench.rs` release (`n = 300`, no IPC/ACL), all below one 144 Hz frame (6.94 ms) |
+| Index memory scaling | 60.2 B/item (`R^2 = 0.9998`), 56.9 MiB at 1.0M items | Includes per-file size and modification time metadata (59.6 MiB for 1.1M items with 100k folders) |
+| Live service (`gonavo.exe`, `C:` + `D:`) | `0.0%` CPU, `0 B` GPU; Task Manager Memory `0.1` to `13.5 MB` after working-set trim, `65.7` to `91.6 MiB` warm working set (`107.0` to `108.0 MiB` private commit) | Trims working set (`compact_heap`) after index builds; unused index pages move to Windows standby/commit until queried |
+| Search window (`gonavo-launcher.exe`, hidden idle) | `0.0%` CPU, Task Manager Memory `5.9 MiB` (`11.4` to `12.4 MiB` total working set), `0.7 MiB` shared GPU | Releases drawing surfaces, caches and GPU icons after 15 s hidden (`v0.2.49` cut post-use private commit from `106.7` to `74.7 MiB` and shared GPU from `41.7` to `3.1 MiB`) |
+| Live CLI (`gonavo q`, `n = 5` median) | 32.2 ms whole-PC filename lookup, 33.7 ms top 50 largest files on `D:`, 37.7 ms recursive folder sizes on `D:`, 57.5 ms scoped `in:` content search | Includes cold process startup, named pipe IPC and per-user NTFS permission checks |
+
+Dirty-rect partial redraws at 144 Hz (`v0.2.43` to `v0.2.44`) also cut launcher hover CPU by 75 to 80% and scroll CPU by 89% compared to `v0.2.42`.
+
+![Core engine memory scaling and 1M-item query latency in v0.2.50](assets/bench-scale.svg)
+
+### Historical paired comparison with Everything 1.4 (v0.2.10)
+
+Measured earlier on 2026-12-04 on the same laptop before working-set trimming (`compact_heap`), memory compression (`v0.2.18`, `v0.2.34`) and `v0.2.49` idle surface release:
+
+| Test | Gonavo (v0.2.10) | Everything 1.4.1.1032 |
 |---|---|---|
 | Search latency on the same 1.04 million item drive, median of 900 paired queries | 2.90 ms | 11.82 ms |
 | Search latency, 95th percentile | 4.85 ms | 15.89 ms |
 | Initial index of that drive | 1.99 s | 7.47 s |
-| Memory while idle (working set) | 94.7 MiB | 61.9 MiB |
+| Warm working set right after the 900-query run | 94.7 MiB | 61.9 MiB |
 
 ![Gonavo and Everything 1.4 on the same drive: query latency, initial index time and memory](assets/bench-everything.svg)
 
-Gonavo (measured in v0.2.10 on 2026-12-04) was faster on 899 of the 900 paired queries and returned the same paths in the same order as Everything, which in turn used less memory.
-
-In v0.2.50 (measured on 2026-12-17 on the same laptop):
-
-- Search engine (`tests/extreme_bench.rs` release build, 1,000,016 synthetic items): `p50` 0.11 ms, `p95` 3.06 ms, `max` 4.01 ms; memory scales linearly at 60.2 bytes per item (`R^2 = 0.9998`, ~57 to 61 B/item across 100k to 1.0M items) including per-file size and modification time metadata (`56.9 MiB` for 1.0M items; `59.6 MiB` for 1.1M items including 100k folders).
-- Installed service (`gonavo.exe` indexing `C:` and `D:` live, idle): `0.0%` CPU, `0 B` GPU, `107.0 to 107.6 MiB` private commit (`91.6 MiB` warm working set, settling to `65.7 MiB` while idle; 148 handles).
-- Search window (`gonavo-launcher.exe`, hidden idle): `0.0%` CPU, `12.4 MiB` working set and `0.7 MiB` shared GPU memory in `v0.2.50` (`v0.2.49` lazy surfaces and 15-second idle release cut post-use private commit from `106.7` to `74.7 MiB` and shared GPU from `41.7` to `3.1 MiB`). Dirty-rect redraws at 144 Hz (`v0.2.43` to `v0.2.44`) cut hover CPU by 75 to 80% and scroll CPU by 89% compared to `v0.2.42`.
-- Installed v0.2.50 CLI (`n = 5` median including process startup and NTFS permission checks): `32.2 ms` for a whole-PC filename lookup (`operator-contract.md`, 3/3 copies), `33.7 ms` for the 50 largest files on `D:`, `37.7 ms` for recursive top-level folder sizes on `D:`, and `57.5 ms` for scoped `in:` content search inside the repository.
+In that v0.2.10 run, Gonavo was faster on 899 of the 900 paired queries and returned the same paths in the same order as Everything, while Everything's client process held a smaller warm working set (excluding its shared Windows service).
 
 ### Command-line search vs disk walkers
 
