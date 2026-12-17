@@ -168,6 +168,11 @@ struct TranslateResponse {
     definitions: Vec<(String, Vec<String>)>,
 }
 
+fn copy_hint(ui_lang: Language) -> &'static str {
+    let detail = strings(ui_lang).calc_detail;
+    detail.split_once(" · ").map_or(detail, |(_, hint)| hint)
+}
+
 fn build_online_candidates(
     term: &str,
     response: &TranslateResponse,
@@ -175,7 +180,7 @@ fn build_online_candidates(
     ui_lang: Language,
 ) -> Vec<Candidate> {
     let mut out = Vec::new();
-    let hint = strings(ui_lang).calc_detail;
+    let hint = copy_hint(ui_lang);
     let src_label = lang_display(&response.src, ui_lang);
     let dst_label = lang_display(target_lang, ui_lang);
     let pair = if same_language(&response.src, target_lang) {
@@ -805,7 +810,7 @@ fn lookup_stardict_dir(dir: &Path, term: &str, ui_lang: Language) -> Vec<Candida
     }
     ifos.sort();
     let wanted = term.trim().to_lowercase();
-    let hint = strings(ui_lang).calc_detail;
+    let hint = copy_hint(ui_lang);
     let mut results = Vec::new();
     for ifo_path in ifos {
         if results.len() >= MAX_RESULTS {
@@ -1073,6 +1078,19 @@ mod tests {
     use flate2::write::DeflateEncoder;
     use std::io::Write;
 
+    fn assert_copy_hint(detail: &str, lang: Language) {
+        let (name, hint) = strings(lang).calc_detail.split_once(" · ").unwrap();
+        for prefix in [name, "Calculator", "Máy tính"] {
+            assert!(!detail.contains(prefix), "{detail}");
+        }
+        assert!(detail.ends_with(&format!(" · {hint}")), "{detail}");
+        match lang {
+            Language::En => assert_eq!(hint, "Press Enter to copy"),
+            Language::Vi => assert_eq!(hint, "Nhấn Enter để sao chép"),
+            _ => {}
+        }
+    }
+
     #[test]
     fn parses_dictionary_prefixes_without_capturing_plain_words() {
         assert!(DictQuery::parse("dictionary").is_none());
@@ -1116,6 +1134,11 @@ mod tests {
         assert_eq!(items[0].name, "không lâu");
         assert!(items[0].detail.contains("/əˈfem(ə)rəl/"));
         assert!(items[0].detail.contains("Anh → Việt"));
+        for setting in crate::i18n::ALL_SETTINGS.into_iter().skip(1) {
+            let lang = setting.resolve();
+            let translated = build_online_candidates("ephemeral", &parsed, "vi", lang);
+            assert_copy_hint(&translated[0].detail, lang);
+        }
         assert_eq!(items[1].name, "không lâu, mau tàn, ngắn ngủi");
         assert!(items[1].detail.contains("Tính từ"));
 
@@ -1160,6 +1183,14 @@ mod tests {
         assert_eq!(plain_hits.len(), 2);
         assert_eq!(plain_hits[0].name, "xin chào");
         assert!(plain_hits[0].detail.contains("Anh - Việt"));
+        for setting in crate::i18n::ALL_SETTINGS.into_iter().skip(1) {
+            let lang = setting.resolve();
+            let hits = lookup_stardict_dir(&root, "Hello", lang);
+            assert_eq!(hits.len(), 2);
+            for hit in hits {
+                assert_copy_hint(&hit.detail, lang);
+            }
+        }
 
         fs::remove_file(root.join("ev.dict")).unwrap();
         let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
