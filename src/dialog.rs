@@ -1984,8 +1984,10 @@ mod tests {
         });
         let result = if bytes.starts_with(&[0xff, 0xfe]) || bytes.get(1) == Some(&0) {
             let units = bytes
-                .chunks_exact(2)
-                .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&p| u16::from_le_bytes(p))
                 .collect::<Vec<_>>();
             String::from_utf16(&units).unwrap()
         } else {
