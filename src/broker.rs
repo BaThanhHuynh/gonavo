@@ -369,25 +369,30 @@ fn serve_requests(
             let mut response = Vec::new();
             let mut journal = Duration::ZERO;
             let mut access_time = Duration::ZERO;
-            if let Some(ext_spec) = query.strip_prefix(CONTENT_PREFIX) {
-                let extensions: Vec<String> = ext_spec
-                    .split(',')
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.to_ascii_lowercase())
-                    .collect();
-                let per_drive = (CONTENT_LIMIT / drives.len().max(1)).max(256);
-                let drive_budget = RESPONSE_LIMIT / drives.len().max(1);
-                for drive in drives.iter_mut() {
+            if let Some(rest) = query.strip_prefix(CONTENT_PREFIX) {
+                let (extensions, scope) =
+                    decode_content_request(rest).ok_or_else(invalid_request)?;
+                let in_scope =
+                    |letter: u8| scope.as_ref().is_none_or(|(wanted, _)| *wanted == letter);
+                let active_drives = drives
+                    .iter()
+                    .filter(|drive| in_scope(drive.letter))
+                    .count()
+                    .max(1);
+                let per_drive = (CONTENT_LIMIT / active_drives).max(256);
+                let drive_budget = RESPONSE_LIMIT / active_drives;
+                for drive in drives.iter_mut().filter(|drive| in_scope(drive.letter)) {
                     if Instant::now() >= deadline {
                         break;
                     }
                     if refresh(drive).is_err() {
                         continue;
                     }
-                    let Some((catalog, _)) = drive.index() else {
+                    let Some((catalog, index)) = drive.index() else {
                         continue;
                     };
-                    let slots = catalog.content_slots(&extensions, per_drive);
+                    let parts = scope.as_ref().map(|(_, parts)| parts.as_slice());
+                    let slots = content_slots(catalog, index, &extensions, parts, per_drive);
                     if slots.is_empty() {
                         continue;
                     }
@@ -1084,11 +1089,53 @@ fn visible_v2_response(
     returned
 }
 
-pub fn content_candidates(extensions: &[String]) -> io::Result<Vec<PathBuf>> {
-    let request = format!("{CONTENT_PREFIX}{}", extensions.join(","));
-    if request.len() > REQUEST_LIMIT {
+fn encode_content_request(extensions: &[String], scope: Option<&Path>) -> io::Result<String> {
+    let mut request = format!("{CONTENT_PREFIX}{}", extensions.join(","));
+    if let Some(scope) = scope {
+        request.push('\t');
+        request.push_str(scope.to_str().ok_or_else(invalid_request)?);
+    }
+    if !valid_request(&request) {
         return Err(invalid_request());
     }
+    Ok(request)
+}
+
+type ContentRequest<'a> = (Vec<String>, Option<(u8, Vec<&'a str>)>);
+
+fn decode_content_request(rest: &str) -> Option<ContentRequest<'_>> {
+    if rest.contains('\0') {
+        return None;
+    }
+    let (extensions, scope) = match rest.split_once('\t') {
+        Some((extensions, scope)) => (extensions, Some(parse_scope(scope)?)),
+        None => (rest, None),
+    };
+    let extensions = extensions
+        .split(',')
+        .filter(|extension| !extension.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    Some((extensions, scope))
+}
+
+fn content_slots(
+    catalog: &Catalog,
+    index: &SearchIndex,
+    extensions: &[String],
+    scope: Option<&[&str]>,
+    limit: usize,
+) -> Vec<crate::catalog::Slot> {
+    let under = match scope.map(|parts| index.directory_scope(catalog, parts)) {
+        None | Some(Scope::All) => None,
+        Some(Scope::Under(id)) => Some(id),
+        Some(Scope::Missing) => return Vec::new(),
+    };
+    catalog.content_slots(extensions, under, limit)
+}
+
+pub fn content_candidates(extensions: &[String], scope: Option<&Path>) -> io::Result<Vec<PathBuf>> {
+    let request = encode_content_request(extensions, scope)?;
     let mut pipe = Endpoint::new().connect()?;
     write_frame(&mut pipe, request.as_bytes())?;
     let response = read_frame(&mut pipe, RESPONSE_LIMIT)?;
@@ -1147,34 +1194,40 @@ pub(crate) fn media_revision() -> io::Result<u64> {
 }
 
 pub(crate) fn attached_files(
-    query: &str,
+    req: &CliQuery<'_>,
     local: Option<&Media>,
 ) -> io::Result<Vec<(PathBuf, bool)>> {
-    if let Some(local) = local {
-        let mut items = Vec::new();
-        for index in local.indexes() {
-            let (catalog, search) = &index.data;
-            let mut slots = search.ranked_ids(catalog, query, LAUNCHER_LIMIT * 2);
-            if slots.is_empty() {
-                slots = search.fuzzy_ids(catalog, query, LAUNCHER_LIMIT * 2);
-            }
-            let Ok(mut root) = index.root() else {
-                continue;
-            };
-            let prefix = format!("{}:\\", index.letter() as char);
-            let slots: Vec<_> = slots
-                .into_iter()
-                .filter(|&slot| {
-                    catalog
-                        .path_components(slot)
-                        .is_some_and(|p| root.visible(&p))
-                })
-                .collect();
-            append_local_typed(catalog, &slots, &prefix, LAUNCHER_LIMIT, &mut items);
+    let Some(local) = local else {
+        return query_media(req).map(typed_paths);
+    };
+    let scope = request_scope(req)?;
+    let mut items = Vec::new();
+    for index in local.indexes() {
+        if scope
+            .as_ref()
+            .is_some_and(|(letter, _)| *letter != index.letter())
+        {
+            continue;
         }
-        return Ok(items);
+        let (catalog, search) = &index.data;
+        let parts = scope.as_ref().map(|(_, parts)| parts.as_slice());
+        let slots = catalog_slots(catalog, search, req, parts);
+        let Ok(mut root) = index.root() else {
+            continue;
+        };
+        let prefix = format!("{}:\\", index.letter() as char);
+        let slots: Vec<_> = slots
+            .into_iter()
+            .filter(|&slot| {
+                catalog
+                    .path_components(slot)
+                    .is_some_and(|p| root.visible(&p))
+            })
+            .take(req.limit)
+            .collect();
+        append_local_typed(catalog, &slots, &prefix, req.limit, &mut items);
     }
-    query_media(&launcher_query(query)).map(typed_paths)
+    Ok(items)
 }
 
 pub fn launcher_query(query: &str) -> CliQuery<'_> {
@@ -1771,7 +1824,19 @@ impl LocalIndex {
         Ok(items)
     }
 
-    pub fn content_candidates(&mut self, extensions: &[String]) -> io::Result<Vec<PathBuf>> {
+    pub fn content_candidates(
+        &mut self,
+        extensions: &[String],
+        scope: Option<&Path>,
+    ) -> io::Result<Vec<PathBuf>> {
+        let scope = match scope {
+            Some(path) => Some(
+                path.to_str()
+                    .and_then(parse_scope)
+                    .ok_or_else(invalid_request)?,
+            ),
+            None => None,
+        };
         self.initialize();
         if self.drives.is_empty() {
             return Err(io::Error::new(
@@ -1779,18 +1844,26 @@ impl LocalIndex {
                 "No accessible NTFS drives",
             ));
         }
-        let per_drive = (CONTENT_LIMIT / self.drives.len().max(1)).max(256);
+        let in_scope = |letter: u8| scope.as_ref().is_none_or(|(wanted, _)| *wanted == letter);
+        let active = self
+            .drives
+            .iter()
+            .filter(|drive| in_scope(drive.letter))
+            .count();
+        let per_drive = (CONTENT_LIMIT / active.max(1)).max(256);
         let mut paths = Vec::new();
         for drive in self.drives.iter_mut() {
-            if refresh(drive).is_err() {
+            if !in_scope(drive.letter) || refresh(drive).is_err() {
                 continue;
             }
-            let Some((catalog, _)) = drive.index() else {
+            let Some((catalog, index)) = drive.index() else {
                 continue;
             };
             let prefix = format!("{}\\", drive.name());
-            let slots = catalog.content_slots(extensions, per_drive);
-            append_local_paths_limit(catalog, &slots, &prefix, per_drive, &mut paths);
+            let parts = scope.as_ref().map(|(_, parts)| parts.as_slice());
+            content_paths(
+                catalog, index, extensions, parts, &prefix, per_drive, &mut paths,
+            );
         }
         prioritize_content_paths(&mut paths);
         Ok(paths)
@@ -1816,12 +1889,22 @@ pub(crate) fn search_catalog(
     prefix: &str,
     out: &mut Vec<(PathBuf, bool)>,
 ) {
+    let slots = catalog_slots(catalog, index, req, scope);
+    append_local_typed(catalog, &slots, prefix, req.limit, out);
+}
+
+fn catalog_slots(
+    catalog: &Catalog,
+    index: &SearchIndex,
+    req: &CliQuery<'_>,
+    scope: Option<&[&str]>,
+) -> Vec<crate::catalog::Slot> {
     let under = match scope {
         None => None,
         Some(parts) => match index.directory_scope(catalog, parts) {
             Scope::All => None,
             Scope::Under(id) => Some(id),
-            Scope::Missing => return,
+            Scope::Missing => return Vec::new(),
         },
     };
     let filter = QueryFilter {
@@ -1840,7 +1923,7 @@ pub(crate) fn search_catalog(
     };
     let folder_sizes = (filter.kind != EntryKind::Files && filter.needs_size())
         .then(|| catalog.folder_sizes(under, &filter.exclude));
-    let mut slots = index.query_filtered(
+    let slots = index.query_filtered(
         catalog,
         req.query,
         v2_candidate_budget(req.limit, filter.sort, under.is_some()),
@@ -1848,20 +1931,26 @@ pub(crate) fn search_catalog(
         folder_sizes.as_ref(),
     );
     if slots.is_empty() && !req.query.trim().is_empty() {
-        slots =
-            index.fuzzy_ids_query_filtered(catalog, req.query, fuzzy_budget(req.limit), &filter);
+        return index.fuzzy_ids_query_filtered(
+            catalog,
+            req.query,
+            fuzzy_budget(req.limit),
+            &filter,
+        );
     }
-    append_local_typed(catalog, &slots, prefix, req.limit, out);
+    slots
 }
 
 pub(crate) fn content_paths(
     catalog: &Catalog,
+    index: &SearchIndex,
     extensions: &[String],
+    scope: Option<&[&str]>,
     prefix: &str,
     limit: usize,
     out: &mut Vec<PathBuf>,
 ) {
-    let slots = catalog.content_slots(extensions, limit);
+    let slots = content_slots(catalog, index, extensions, scope, limit);
     append_local_paths_limit(catalog, &slots, prefix, limit, out);
 }
 
@@ -2010,7 +2099,7 @@ fn valid_request(query: &str) -> bool {
         return decode_cli_request(rest).is_some();
     }
     if let Some(rest) = query.strip_prefix(CONTENT_PREFIX) {
-        return !rest.contains('\0');
+        return decode_content_request(rest).is_some();
     }
     valid_query(query)
 }
@@ -2039,6 +2128,56 @@ mod tests {
             decode_paths(&reply).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    #[test]
+    fn content_scope_applies_before_the_candidate_limit() {
+        let mut catalog = Catalog::new(1, 0);
+        let mut add = |id, parent, directory, name: &str, modified| {
+            catalog.insert(crate::catalog::Record {
+                id,
+                parent,
+                reason: 0,
+                directory,
+                name: name.encode_utf16().collect(),
+                size: 100,
+                modified,
+            });
+        };
+        add(20, 5, true, "Docs", 1);
+        add(21, 5, true, "Other", 1);
+        add(22, 20, true, "2025", 1);
+        add(30, 22, false, "budget.txt", 1_000);
+        for i in 0..40u64 {
+            add(100 + i, 21, false, &format!("note_{i}.txt"), 5_000);
+        }
+        let index = catalog.search_index();
+        let find = |scope: Option<&[&str]>| {
+            let mut paths = Vec::new();
+            content_paths(&catalog, &index, &[], scope, "D:\\", 8, &mut paths);
+            paths
+        };
+        let budget = PathBuf::from(r"D:\Docs\2025\budget.txt");
+        assert!(!find(None).contains(&budget));
+        assert_eq!(find(Some(&["docs"])), [budget]);
+        assert!(find(Some(&["Missing"])).is_empty());
+        assert!(!find(Some(&[])).is_empty());
+    }
+
+    #[test]
+    fn content_requests_carry_an_optional_scope() {
+        let extensions = ["TXT".to_owned(), "docx".to_owned()];
+        let scoped = encode_content_request(&extensions, Some(Path::new(r"d:\My Docs"))).unwrap();
+        let (kinds, scope) =
+            decode_content_request(scoped.strip_prefix(CONTENT_PREFIX).unwrap()).unwrap();
+        assert_eq!(kinds, ["txt", "docx"]);
+        assert_eq!(scope, Some((b'D', vec!["My Docs"])));
+        let plain = encode_content_request(&extensions, None).unwrap();
+        assert_eq!(plain, "\x01content\tTXT,docx");
+        let (_, scope) =
+            decode_content_request(plain.strip_prefix(CONTENT_PREFIX).unwrap()).unwrap();
+        assert_eq!(scope, None);
+        assert!(encode_content_request(&[], Some(Path::new(r"docs\2025"))).is_err());
     }
 
     #[test]

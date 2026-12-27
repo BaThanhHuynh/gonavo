@@ -1103,7 +1103,12 @@ impl Catalog {
         &self.names[entry.start as usize..entry.start as usize + usize::from(entry.length)]
     }
 
-    pub fn content_slots(&self, extensions: &[String], limit: usize) -> Vec<Slot> {
+    pub fn content_slots(
+        &self,
+        extensions: &[String],
+        under: Option<u64>,
+        limit: usize,
+    ) -> Vec<Slot> {
         if limit == 0 {
             return Vec::new();
         }
@@ -1122,6 +1127,7 @@ impl Catalog {
         let mut code_heap: BinaryHeap<Reverse<(u32, Reverse<u32>)>> =
             BinaryHeap::with_capacity(code_limit.min(2048) + 1);
         let mut noise_cache = FastU32Map::default();
+        let mut scope_cache = FastU32Map::default();
         let mut ext_buf = [0u8; 10];
         for (position, entry) in self.entries.iter().enumerate() {
             if entry.id == FREE || entry.directory {
@@ -1178,7 +1184,9 @@ impl Catalog {
             if heap.len() == cap && candidate <= heap.peek().unwrap().0 {
                 continue;
             }
-            if self.dir_noise(entry.parent, &mut noise_cache) != 0 {
+            if under.is_some_and(|scope| !self.is_under(entry.parent, scope, &mut scope_cache))
+                || self.dir_noise(entry.parent, &mut noise_cache) != 0
+            {
                 continue;
             }
             heap.push(Reverse(candidate));
@@ -6649,7 +6657,7 @@ mod tests {
         catalog.mark_meta_stale(36);
 
         let paths: Vec<PathBuf> = catalog
-            .content_slots(&[], 3)
+            .content_slots(&[], None, 3)
             .into_iter()
             .filter_map(|slot| catalog.path("D:\\", slot))
             .collect();
@@ -6676,7 +6684,7 @@ mod tests {
             ));
         }
         let mixed_paths: Vec<PathBuf> = mixed
-            .content_slots(&[], 4)
+            .content_slots(&[], None, 4)
             .into_iter()
             .filter_map(|slot| mixed.path("D:\\", slot))
             .collect();

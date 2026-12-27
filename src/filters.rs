@@ -1,8 +1,16 @@
 use crate::catalog::EntryKind;
 use crate::cli::{parse_size, parse_time_bound};
+use std::ptr::null;
 use std::time::{SystemTime, UNIX_EPOCH};
+use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+use windows_sys::Win32::System::Time::{
+    DYNAMIC_TIME_ZONE_INFORMATION, FileTimeToSystemTime, SystemTimeToFileTime,
+    TzSpecificLocalTimeToSystemTimeEx,
+};
 
 const DAY: u32 = 86_400;
+const TICKS_PER_SECOND: u64 = 10_000_000;
+const UNIX_EPOCH_SECS: u64 = 11_644_473_600;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filters {
@@ -34,7 +42,14 @@ pub fn has_filter(text: &str) -> bool {
     parse(text).is_some()
 }
 
+pub fn keywords(text: &str) -> String {
+    parse(text).map_or_else(|| text.to_owned(), |filters| filters.terms)
+}
+
 pub fn parse(text: &str) -> Option<Filters> {
+    if crate::content::is_content_query(text) {
+        return None;
+    }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs())
@@ -172,7 +187,11 @@ fn apply_size(filters: &mut Filters, value: &str) {
 fn apply_modified(filters: &mut Filters, value: &str, now: u64) {
     let (operator, amount) = split_operator(value);
     if amount.contains('-') {
-        let Ok(start) = parse_time_bound(amount, now, false) else {
+        let day = local_day(amount, None).or_else(|| {
+            let start = parse_time_bound(amount, now, false).ok()?;
+            (amount.len() > 10).then(|| (start, start.saturating_add(DAY)))
+        });
+        let Some((start, end)) = day else {
             return;
         };
         match operator {
@@ -180,7 +199,7 @@ fn apply_modified(filters: &mut Filters, value: &str, now: u64) {
             "<" | "<=" => filters.modified_before = Some(start.saturating_sub(1)),
             _ => {
                 filters.modified_after = Some(start);
-                filters.modified_before = Some(start.saturating_add(DAY - 1));
+                filters.modified_before = Some(end.saturating_sub(1));
             }
         }
     } else {
@@ -194,9 +213,51 @@ fn apply_modified(filters: &mut Filters, value: &str, now: u64) {
     }
 }
 
+fn local_day(text: &str, zone: Option<&DYNAMIC_TIME_ZONE_INFORMATION>) -> Option<(u32, u32)> {
+    let mut parts = text.split('-');
+    let (year, month, day) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || (year.len(), month.len(), day.len()) != (4, 2, 2) {
+        return None;
+    }
+    let midnight = SYSTEMTIME {
+        wYear: year.parse().ok()?,
+        wMonth: month.parse().ok()?,
+        wDay: day.parse().ok()?,
+        ..Default::default()
+    };
+    let start = ticks(&midnight)?;
+    let next = start + u64::from(DAY) * TICKS_PER_SECOND;
+    Some((local_secs(start, zone)?, local_secs(next, zone)?))
+}
+
+fn ticks(time: &SYSTEMTIME) -> Option<u64> {
+    let mut file = FILETIME::default();
+    (unsafe { SystemTimeToFileTime(time, &mut file) } != 0)
+        .then(|| u64::from(file.dwHighDateTime) << 32 | u64::from(file.dwLowDateTime))
+}
+
+fn local_secs(local: u64, zone: Option<&DYNAMIC_TIME_ZONE_INFORMATION>) -> Option<u32> {
+    let file = FILETIME {
+        dwLowDateTime: local as u32,
+        dwHighDateTime: (local >> 32) as u32,
+    };
+    let (mut time, mut utc) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    let zone = zone.map_or(null(), std::ptr::from_ref);
+    let converted = unsafe {
+        FileTimeToSystemTime(&file, &mut time) != 0
+            && TzSpecificLocalTimeToSystemTimeEx(zone, &time, &mut utc) != 0
+    };
+    if !converted {
+        return None;
+    }
+    let secs = (ticks(&utc)? / TICKS_PER_SECOND).checked_sub(UNIX_EPOCH_SECS)?;
+    u32::try_from(secs).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::System::Time::GetDynamicTimeZoneInformation;
 
     const NOW: u64 = 1_800_000_000;
 
@@ -257,6 +318,45 @@ mod tests {
         assert_eq!(day.modified_before, Some(start + DAY - 1));
         let before = parse_at("modified:<2026-01-05", NOW).unwrap();
         assert_eq!(before.modified_before, Some(start - 1));
+    }
+
+    #[test]
+    fn dates_cover_the_local_day() {
+        let mut vietnam = DYNAMIC_TIME_ZONE_INFORMATION {
+            Bias: -420,
+            ..Default::default()
+        };
+        for (unit, letter) in vietnam
+            .TimeZoneKeyName
+            .iter_mut()
+            .zip("SE Asia Standard Time".encode_utf16())
+        {
+            *unit = letter;
+        }
+        let (start, end) = local_day("2026-01-05", Some(&vietnam)).unwrap();
+        let utc = |text| parse_time_bound(text, NOW, false).unwrap();
+        assert_eq!(start, utc("2026-01-04T17:00:00Z"));
+        assert_eq!(end, utc("2026-01-05T17:00:00Z"));
+        let half_past_six = utc("2026-01-04T23:30:00Z");
+        assert!((start..end).contains(&half_past_six));
+        let mut here = DYNAMIC_TIME_ZONE_INFORMATION::default();
+        unsafe { GetDynamicTimeZoneInformation(&mut here) };
+        assert_eq!(
+            local_day("2026-07-05", None),
+            local_day("2026-07-05", Some(&here))
+        );
+        assert_eq!(local_day("2026-02-30", Some(&vietnam)), None);
+        assert_eq!(local_day("2026-1-5", None), None);
+        assert_eq!(local_day("2026-01-05T00:00:00Z", None), None);
+    }
+
+    #[test]
+    fn keywords_drop_filters_but_keep_content_queries() {
+        assert_eq!(keywords(r"in:D:\Docs"), "");
+        assert_eq!(keywords(r"in:D:\Docs size:>1mb report"), "report");
+        assert_eq!(keywords("report"), "report");
+        assert_eq!(parse(r"in: budget in:D:\Docs"), None);
+        assert_eq!(keywords(r"in: budget in:D:\Docs"), r"in: budget in:D:\Docs");
     }
 
     #[test]

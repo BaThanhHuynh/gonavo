@@ -851,10 +851,12 @@ impl Window {
         let sender = self.update_tx.clone();
         let hwnd = self.hwnd as usize;
         thread::spawn(move || {
-            if sender
-                .send(UpdateEvent::Drives(crate::media::list()))
-                .is_ok()
-            {
+            let mut drives = crate::media::list();
+            drives.extend(
+                crate::walk::network_drives().map(|letter| (letter as char, String::new())),
+            );
+            drives.sort_unstable();
+            if sender.send(UpdateEvent::Drives(drives)).is_ok() {
                 unsafe { PostMessageW(hwnd as HWND, UPDATE_DONE, 0, 0) };
             }
         });

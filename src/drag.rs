@@ -38,6 +38,10 @@ pub fn draggable_path(item: &Candidate) -> Option<PathBuf> {
     }
 }
 
+pub fn target_path(item: &Candidate) -> PathBuf {
+    normalize_drag_path(Path::new(&item.target))
+}
+
 fn normalize_drag_path(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
     let normalized = if let Some(stripped) = text.strip_prefix(r"\\?\UNC\") {

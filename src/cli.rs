@@ -1126,7 +1126,7 @@ fn documents(
     };
     let candidates: Vec<PathBuf> = match scope {
         Some(dir) => content::files_in_excluding(dir, &parsed.extensions, exclude),
-        None => match broker::content_candidates(&parsed.extensions) {
+        None => match broker::content_candidates(&parsed.extensions, None) {
             Ok(paths) if !paths.is_empty() => paths,
             _ => content::fallback_user_files(&parsed.extensions),
         }

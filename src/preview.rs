@@ -3,6 +3,7 @@ use crate::motion::{ARRIVE, FrameClock, GLIDE, GROW, Spring, reduced_motion};
 use crate::page;
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
@@ -20,11 +21,13 @@ use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::UI::Shell::{
-    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF, SIIGBF_RESIZETOFIT,
-    SIIGBF_THUMBNAILONLY,
+    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF, SIIGBF_INCACHEONLY,
+    SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
 };
 use windows::core::HSTRING;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Foundation::{
+    HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, AlphaBlend, BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER,
     BLENDFUNCTION, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_GRAYTEXT, COLOR_WINDOW,
@@ -34,6 +37,10 @@ use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, GetObjectW, GetSysColor, HBITMAP, HDC, HGDIOBJ, MONITOR_DEFAULTTONEAREST,
     MONITORINFO, MonitorFromRect, OUT_DEFAULT_PRECIS, ReleaseDC, SelectObject, SetBkMode,
     SetTextColor, TRANSPARENT, VARIABLE_PITCH,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN, FindClose, FindFirstFileW,
+    WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -49,6 +56,7 @@ const SHOW_TIMER: usize = 1;
 const SWITCH_MS: u32 = 140;
 const READY: u32 = WM_APP + 41;
 const FRAME: u32 = WM_APP + 42;
+const MAX_LOADS: usize = 2;
 const DIM: f32 = 35.0;
 const CLOSE_SCALE: f32 = 0.94;
 const RADIUS: f32 = 10.0;
@@ -192,6 +200,7 @@ struct Springs {
 pub struct Stats {
     pub opened: u64,
     pub switched: u64,
+    pub loads: u64,
     pub frames: u64,
     pub render_us: u64,
     pub max_render_us: u64,
@@ -204,6 +213,7 @@ struct State {
     hwnd: usize,
     generation: u64,
     path: Option<PathBuf>,
+    failed: Option<PathBuf>,
     anchor: Option<Anchor>,
     content: Option<Content>,
     loaded_at: Option<Instant>,
@@ -226,6 +236,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     hwnd: 0,
     generation: 0,
     path: None,
+    failed: None,
     anchor: None,
     content: None,
     loaded_at: None,
@@ -256,6 +267,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     stats: Stats {
         opened: 0,
         switched: 0,
+        loads: 0,
         frames: 0,
         render_us: 0,
         max_render_us: 0,
@@ -280,7 +292,7 @@ pub fn is_settled() -> bool {
 
 pub fn hover(owner: HWND, path: Option<PathBuf>, anchor: Anchor) {
     let mut state = STATE.lock().unwrap();
-    if path.is_none() {
+    if path.is_none() || path == state.failed {
         close(&mut state);
         return;
     }
@@ -311,6 +323,7 @@ pub fn hover(owner: HWND, path: Option<PathBuf>, anchor: Anchor) {
 
 pub fn hide() {
     let mut state = STATE.lock().unwrap();
+    state.failed = None;
     close(&mut state);
 }
 
@@ -381,6 +394,7 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -
                 if l != 0 {
                     present(&mut state);
                 } else {
+                    state.failed = state.path.clone();
                     close(&mut state);
                 }
             }
@@ -542,35 +556,84 @@ fn scale_of(anchor: &Anchor) -> f32 {
     anchor.dpi.max(96) as f32 / 96.0
 }
 
+struct Loads<T> {
+    active: usize,
+    waiting: Option<T>,
+}
+
+struct Request {
+    hwnd: usize,
+    path: PathBuf,
+    scale: f32,
+    generation: u64,
+}
+
+static LOADS: Mutex<Loads<Request>> = Mutex::new(Loads {
+    active: 0,
+    waiting: None,
+});
+
+fn submit<T: Send + 'static>(loads: &'static Mutex<Loads<T>>, request: T, run: fn(T)) {
+    let mut queue = loads.lock().unwrap();
+    queue.waiting = Some(request);
+    if queue.active == MAX_LOADS {
+        return;
+    }
+    queue.active += 1;
+    drop(queue);
+    thread::spawn(move || {
+        loop {
+            let mut queue = loads.lock().unwrap();
+            let Some(request) = queue.waiting.take() else {
+                queue.active -= 1;
+                return;
+            };
+            drop(queue);
+            let _ = catch_unwind(AssertUnwindSafe(|| run(request)));
+        }
+    });
+}
+
 fn start_loading(hwnd: HWND) {
-    let state = STATE.lock().unwrap();
+    let mut state = STATE.lock().unwrap();
     let (Some(path), Some(anchor)) = (state.path.clone(), state.anchor) else {
         return;
     };
-    let generation = state.generation;
+    state.requested_at = Some(Instant::now());
+    let request = Request {
+        hwnd: hwnd as usize,
+        path,
+        scale: scale_of(&anchor),
+        generation: state.generation,
+    };
     drop(state);
-    STATE.lock().unwrap().requested_at = Some(Instant::now());
-    let scale = scale_of(&anchor);
-    let target = hwnd as usize;
-    thread::spawn(move || {
-        let content = load(&path, scale);
-        let mut state = STATE.lock().unwrap();
-        if state.generation != generation {
-            return;
-        }
-        let found = content.is_some();
-        state.content = content;
-        state.loaded_at = Some(Instant::now());
-        drop(state);
-        unsafe {
-            PostMessageW(
-                target as HWND,
-                READY,
-                generation as WPARAM,
-                LPARAM::from(found),
-            )
-        };
-    });
+    submit(&LOADS, request, run_load);
+}
+
+fn run_load(request: Request) {
+    let mut state = STATE.lock().unwrap();
+    if state.generation != request.generation {
+        return;
+    }
+    state.stats.loads += 1;
+    drop(state);
+    let content = load(&request.path, request.scale);
+    let mut state = STATE.lock().unwrap();
+    if state.generation != request.generation {
+        return;
+    }
+    let found = content.is_some();
+    state.content = content;
+    state.loaded_at = Some(Instant::now());
+    drop(state);
+    unsafe {
+        PostMessageW(
+            request.hwnd as HWND,
+            READY,
+            request.generation as WPARAM,
+            LPARAM::from(found),
+        )
+    };
 }
 
 fn is_text(path: &Path) -> bool {
@@ -583,7 +646,28 @@ fn is_text(path: &Path) -> bool {
         })
 }
 
+fn attributes(path: &Path) -> Option<u32> {
+    let text = path.to_string_lossy().replace('/', "\\");
+    let text = if text.as_bytes().get(1) == Some(&b':') {
+        format!(r"\\?\{text}")
+    } else {
+        text
+    };
+    let mut data = WIN32_FIND_DATAW::default();
+    let handle = unsafe { FindFirstFileW(wide(&text).as_ptr(), &mut data) };
+    if handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    unsafe { FindClose(handle) };
+    Some(data.dwFileAttributes)
+}
+
+fn needs_download(attributes: u32) -> bool {
+    attributes & (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN) != 0
+}
+
 fn load(path: &Path, scale: f32) -> Option<Content> {
+    let remote = needs_download(attributes(path)?);
     let side = (IMAGE_SIDE * scale).round() as i32;
     let pdf = path
         .extension()
@@ -594,12 +678,16 @@ fn load(path: &Path, scale: f32) -> Option<Content> {
         COINIT_APARTMENTTHREADED
     };
     let initialized = unsafe { CoInitializeEx(None, apartment) }.is_ok();
-    let image = if pdf {
-        pdf_page(path, side).ok().or_else(|| thumbnail(path, side))
+    let image = if remote {
+        thumbnail(path, side, SIIGBF_INCACHEONLY)
+    } else if pdf {
+        pdf_page(path, side)
+            .ok()
+            .or_else(|| thumbnail(path, side, SIIGBF::default()))
     } else if let Some(document) = page::read(path, is_text(path)) {
-        page::render(&document, scale).or_else(|| thumbnail(path, side))
+        page::render(&document, scale).or_else(|| thumbnail(path, side, SIIGBF::default()))
     } else {
-        thumbnail(path, side)
+        thumbnail(path, side, SIIGBF::default())
     };
     if initialized {
         unsafe { CoUninitialize() };
@@ -656,11 +744,11 @@ fn fit(width: f32, height: f32, side: f32) -> (u32, u32) {
     )
 }
 
-fn thumbnail(path: &Path, side: i32) -> Option<(i32, i32, Vec<u8>)> {
+fn thumbnail(path: &Path, side: i32, extra: SIIGBF) -> Option<(i32, i32, Vec<u8>)> {
     let wide_path = native(path);
     let factory: IShellItemImageFactory =
         unsafe { SHCreateItemFromParsingName(&wide_path, None) }.ok()?;
-    let flags = SIIGBF(SIIGBF_RESIZETOFIT.0 | SIIGBF_THUMBNAILONLY.0);
+    let flags = SIIGBF(SIIGBF_RESIZETOFIT.0 | SIIGBF_THUMBNAILONLY.0 | extra.0);
     let bitmap = unsafe { factory.GetImage(ShellSize { cx: side, cy: side }, flags) }.ok()?;
     let handle = bitmap.0 as HBITMAP;
     let pixels = bitmap_pixels(handle);
@@ -1269,6 +1357,91 @@ fn wide_text(text: &str) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Condvar;
+    use std::time::Duration;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
+    };
+
+    #[test]
+    fn slow_loads_are_bounded_and_only_the_latest_request_waits() {
+        static QUEUE: Mutex<Loads<usize>> = Mutex::new(Loads {
+            active: 0,
+            waiting: None,
+        });
+        static GATE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+        static SEEN: Mutex<(usize, usize, Vec<usize>)> = Mutex::new((0, 0, Vec::new()));
+        fn slow(id: usize) {
+            {
+                let mut seen = SEEN.lock().unwrap();
+                seen.0 += 1;
+                seen.1 = seen.1.max(seen.0);
+                seen.2.push(id);
+            }
+            let mut open = GATE.0.lock().unwrap();
+            while !*open {
+                open = GATE.1.wait(open).unwrap();
+            }
+            SEEN.lock().unwrap().0 -= 1;
+        }
+        let wait = |done: &dyn Fn() -> bool| {
+            let started = Instant::now();
+            while !done() {
+                assert!(started.elapsed() < Duration::from_secs(10));
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+        for id in 0..MAX_LOADS {
+            submit(&QUEUE, id, slow);
+            wait(&|| SEEN.lock().unwrap().0 == id + 1);
+        }
+        for id in MAX_LOADS..20 {
+            submit(&QUEUE, id, slow);
+        }
+        *GATE.0.lock().unwrap() = true;
+        GATE.1.notify_all();
+        wait(&|| QUEUE.lock().unwrap().active == 0);
+        let seen = SEEN.lock().unwrap();
+        assert_eq!(seen.1, MAX_LOADS);
+        assert_eq!(seen.2, [0, 1, 19]);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_previewed_loads_once_per_visit() {
+        let pump = |time: u64| {
+            let started = Instant::now();
+            let mut message = MSG::default();
+            while started.elapsed() < Duration::from_millis(time) {
+                while unsafe { PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) } != 0 {
+                    unsafe { DispatchMessageW(&message) };
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let missing = std::env::temp_dir().join("gonavo-preview-missing.bin");
+        let visit = || {
+            for _ in 0..3 {
+                hover(null_mut(), Some(missing.clone()), anchor());
+                pump(u64::from(DELAY_MS) + 250);
+            }
+        };
+        visit();
+        assert_eq!(stats().loads, 1);
+        hide();
+        visit();
+        assert_eq!(stats().loads, 2);
+        hide();
+    }
+
+    #[test]
+    fn online_only_files_are_detected_without_opening_them() {
+        assert!(needs_download(FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS));
+        assert!(needs_download(FILE_ATTRIBUTE_RECALL_ON_OPEN | 0x20));
+        assert!(!needs_download(0x20));
+        let local = std::env::current_exe().unwrap();
+        assert!(!needs_download(attributes(&local).unwrap()));
+        assert_eq!(attributes(&local.with_extension("missing")), None);
+    }
 
     #[test]
     fn premultiply_marks_opaque_thumbnails_and_fixes_straight_alpha() {

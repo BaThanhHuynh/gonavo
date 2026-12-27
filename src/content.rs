@@ -194,7 +194,35 @@ pub fn files_in_excluding(root: &Path, extensions: &[String], exclude: &[PathBuf
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let excluded: Vec<String> = exclude.iter().map(|p| normalize_exclude_path(p)).collect();
-    collect_dir_scoped(root, 0, extensions, &excluded, &mut seen, &mut out);
+    collect_dir_scoped(
+        root,
+        0,
+        extensions,
+        &excluded,
+        &|| true,
+        &mut seen,
+        &mut out,
+    );
+    out
+}
+
+pub fn files_in_while(
+    root: &Path,
+    extensions: &[String],
+    active: impl Fn() -> bool,
+) -> Vec<PathBuf> {
+    let deadline = Instant::now() + SCAN_BUDGET;
+    let mut out = Vec::new();
+    let active = || active() && Instant::now() < deadline;
+    collect_dir_scoped(
+        root,
+        0,
+        extensions,
+        &[],
+        &active,
+        &mut HashSet::new(),
+        &mut out,
+    );
     out
 }
 
@@ -209,10 +237,11 @@ fn collect_dir_scoped(
     depth: usize,
     extensions: &[String],
     excluded: &[String],
+    active: &dyn Fn() -> bool,
     seen: &mut HashSet<String>,
     out: &mut Vec<PathBuf>,
 ) {
-    if depth > MAX_SCOPED_DEPTH || out.len() >= MAX_SCOPED_FILES {
+    if depth > MAX_SCOPED_DEPTH || out.len() >= MAX_SCOPED_FILES || !active() {
         return;
     }
     if !excluded.is_empty() {
@@ -237,7 +266,7 @@ fn collect_dir_scoped(
             if IGNORED_SEGMENTS.contains(&name.as_str()) {
                 continue;
             }
-            collect_dir_scoped(&path, depth + 1, extensions, excluded, seen, out);
+            collect_dir_scoped(&path, depth + 1, extensions, excluded, active, seen, out);
         } else if file_type.is_file() && matches_extension(&path, extensions) {
             let lower = path.to_string_lossy().to_ascii_lowercase();
             if seen.insert(lower) {
@@ -997,6 +1026,9 @@ mod tests {
 
         let found = files_in(&root, &["rs".to_owned()]);
         assert_eq!(found, vec![wanted.clone()]);
+
+        assert_eq!(files_in_while(&root, &["rs".to_owned()], || true), found);
+        assert!(files_in_while(&root, &["rs".to_owned()], || false).is_empty());
 
         let excluded = files_in_excluding(&root, &["rs".to_owned()], &[root.join("src")]);
         let _ = fs::remove_dir_all(&root);

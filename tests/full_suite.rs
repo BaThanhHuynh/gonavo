@@ -710,12 +710,12 @@ fn full_fuzzy_and_catalog_engine_invariants() {
     let first = catalog.path("C:\\", fuzzy_hits[0]).unwrap();
     assert!(first.to_string_lossy().contains("Báo cáo tổng kết.docx"));
 
-    let content_all = catalog.content_slots(&[], 10);
+    let content_all = catalog.content_slots(&[], None, 10);
     assert!(content_all.len() >= 2);
     let top_content = catalog.path("C:\\", content_all[0]).unwrap();
     assert!(top_content.to_string_lossy().contains("Documents"));
 
-    let content_docx = catalog.content_slots(&["docx".to_owned()], 10);
+    let content_docx = catalog.content_slots(&["docx".to_owned()], None, 10);
     assert_eq!(content_docx.len(), 1);
     assert!(
         catalog

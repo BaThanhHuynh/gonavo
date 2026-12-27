@@ -1,6 +1,5 @@
 use gonavo::broker;
-use gonavo::filters;
-use gonavo::launcher_window::search_filtered;
+use gonavo::launcher_window::file_request;
 use gonavo::walk::ExtraDrives;
 use std::time::{Duration, Instant};
 
@@ -27,23 +26,18 @@ fn filtered_search_latency_through_the_service() {
         format!("files: in:{root} size:>1mb"),
     ];
     let runs = 40;
-    let mut local = None;
-    let mut extra = ExtraDrives::new();
+    let mut extra = ExtraDrives::new(|_| {});
     println!("query,results,p50_ms,p95_ms");
     for query in &queries {
         let mut samples = Vec::with_capacity(runs);
         let mut count = 0;
         for _ in 0..runs {
             let started = Instant::now();
-            let found = match filters::parse(query) {
-                Some(parsed) => search_filtered(&parsed, &mut local, &mut extra),
-                None => broker::query_launcher(query).map(|items| {
-                    items
-                        .into_iter()
-                        .filter_map(|(path, folder)| gonavo::launcher::from_path_kind(path, folder))
-                        .collect()
-                }),
-            }
+            let found = file_request(query, |req| {
+                let mut items = broker::query_launcher_with(req)?;
+                items.extend(extra.search(req));
+                Ok(items)
+            })
             .expect("service query");
             samples.push(started.elapsed());
             count = found.len();

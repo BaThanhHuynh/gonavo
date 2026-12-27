@@ -378,6 +378,7 @@ enum Update {
     Recent(Vec<Candidate>),
     Results(Work, Duration, io::Result<Vec<Candidate>>),
     Media(u64, Vec<Candidate>),
+    Network(u8),
     Web(u64, String, Vec<String>),
     Dict(u64, String, Vec<Candidate>),
     ReleaseStatus,
@@ -618,6 +619,7 @@ struct Ui {
     found: RefCell<Vec<Candidate>>,
     file_matches: RefCell<Vec<Candidate>>,
     attached_matches: RefCell<Vec<Candidate>>,
+    network_ready: Cell<u32>,
     items: RefCell<Vec<Candidate>>,
     items_query: RefCell<String>,
     row_cache: RefCell<HashMap<(usize, i32), RowLayouts>>,
@@ -819,6 +821,7 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         found: RefCell::new(Vec::new()),
         file_matches: RefCell::new(Vec::new()),
         attached_matches: RefCell::new(Vec::new()),
+        network_ready: Cell::new(0),
         items: RefCell::new(Vec::new()),
         items_query: RefCell::new(String::new()),
         row_cache: RefCell::new(HashMap::new()),
@@ -960,7 +963,12 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
     }
     thread::spawn(move || {
         let mut local_index: Option<broker::LocalIndex> = None;
-        let mut extra = walk::ExtraDrives::new();
+        let network_updates = updates.clone();
+        let mut extra = walk::ExtraDrives::new(move |letter| {
+            if network_updates.send(Update::Network(letter)).is_ok() {
+                unsafe { PostMessageW(handle as HWND, WORK_DONE, 0, 0) };
+            }
+        });
         loop {
             let job = match work.recv_timeout(EXTRA_IDLE_CHECK) {
                 Ok(job) => job,
@@ -988,26 +996,9 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
                 if !content_query.ready() {
                     Ok(Vec::new())
                 } else {
-                    let mut candidates = match broker::content_candidates(&content_query.extensions)
-                    {
-                        Ok(paths) if !paths.is_empty() => paths,
-                        _ if crate::pipe::process_elevated().unwrap_or(false) => local_index
-                            .get_or_insert_with(broker::LocalIndex::new)
-                            .content_candidates(&content_query.extensions)
-                            .unwrap_or_else(|_| {
-                                content::fallback_user_files(&content_query.extensions)
-                            }),
-                        _ => content::fallback_user_files(&content_query.extensions),
-                    };
-                    candidates.extend(
-                        extra.content_candidates(&content_query.extensions, EXTRA_CONTENT_LIMIT),
-                    );
-                    if let Some(raw) = content_query.scope.as_deref() {
-                        match resolve_scope(raw) {
-                            Some(scope) => candidates.retain(|path| within(path, &scope)),
-                            None => candidates.clear(),
-                        }
-                    }
+                    let active = || worker_generation.load(Ordering::Relaxed) == job.generation;
+                    let candidates =
+                        content_files(&content_query, &mut local_index, &mut extra, active);
                     Ok(content::search_paths(
                         &candidates,
                         &content_query,
@@ -1015,24 +1006,28 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
                         job.generation,
                     ))
                 }
-            } else if let Some(filters) = filters::parse(&job.query) {
-                search_filtered(&filters, &mut local_index, &mut extra)
             } else {
                 let raw = match query_files(
                     &job,
                     &worker_generation,
-                    broker::query_launcher,
+                    |query| file_request(query, broker::query_launcher_with),
                     crate::service::running,
                 ) {
                     _ if worker_generation.load(Ordering::Relaxed) != job.generation => continue,
                     Ok(items) => Ok(items),
-                    Err(error) if crate::pipe::process_elevated().unwrap_or(false) => local_index
-                        .get_or_insert_with(broker::LocalIndex::new)
-                        .query_typed(&job.query)
-                        .or(Err(error)),
+                    Err(error) if crate::pipe::process_elevated().unwrap_or(false) => {
+                        let index = local_index.get_or_insert_with(broker::LocalIndex::new);
+                        if filters::has_filter(&job.query) {
+                            file_request(&job.query, |req| index.query_with(req))
+                        } else {
+                            index.query_typed(&job.query)
+                        }
+                        .or(Err(error))
+                    }
                     Err(error) => Err(error),
                 };
-                let raw = with_extra(raw, extra.search(&broker::launcher_query(&job.query)));
+                let network = file_request(&job.query, |req| Ok(extra.search(req)));
+                let raw = with_extra(raw, network.unwrap_or_default());
                 raw.map(|items| {
                     items
                         .into_iter()
@@ -1147,7 +1142,7 @@ fn media_worker(
                 let paths = if revision == 0 {
                     Ok(Vec::new())
                 } else {
-                    broker::attached_files(&query, local.as_ref())
+                    file_request(&query, |req| broker::attached_files(req, local.as_ref()))
                 };
                 if let Ok(paths) = paths {
                     if latest.load(Ordering::Relaxed) != generation {
@@ -2607,6 +2602,7 @@ impl Ui {
         } else if was_hidden {
             self.refresh_local_results();
             self.search_media(self.generation.get(), self.query().trim());
+            self.refresh_network_results();
         }
         self.auto_selected
             .set(!in_dialog && select && self.field_has_selection());
@@ -3006,7 +3002,11 @@ impl Ui {
             && !content::is_content_query(query)
             && !dict::is_dict_query(query)
         {
-            let mut learned = self.learned.borrow().targets_for(query);
+            let mut learned = if filters::has_filter(query) {
+                Vec::new()
+            } else {
+                self.learned.borrow().targets_for(query)
+            };
             let settings = self.settings.borrow();
             learned.retain(|target| {
                 let path = Path::new(target);
@@ -3018,6 +3018,30 @@ impl Ui {
                 learned,
             });
         }
+    }
+
+    fn refresh_network_results(&self) {
+        if matches!(self.presence.get(), Presence::Hidden | Presence::Closing(_)) {
+            return;
+        }
+        let letters = self.network_ready.take();
+        let raw = self.query();
+        let query = raw.trim();
+        let mode = self.mode.get();
+        if letters == 0
+            || query.is_empty()
+            || !matches!(mode, Mode::Search | Mode::Files)
+            || (mode == Mode::Search && dict::is_dict_query(&raw))
+            || !uses_network_drives(query, letters)
+        {
+            return;
+        }
+        let _ = self.outgoing.send(Work {
+            generation: self.generation.get(),
+            query: query.to_owned(),
+            start: Instant::now(),
+            recent: false,
+        });
     }
 
     fn request_recent(&self, generation: u64) {
@@ -3105,6 +3129,9 @@ impl Ui {
     }
 
     fn combined_matches(&self, query: &str) -> Vec<Candidate> {
+        if filters::has_filter(query) {
+            return self.ranked_files(query);
+        }
         launcher::ranked_with(
             query,
             self.apps
@@ -3120,7 +3147,7 @@ impl Ui {
     }
 
     fn ranked_files(&self, query: &str) -> Vec<Candidate> {
-        launcher::ranked_with(
+        rank_files(
             query,
             self.file_matches
                 .borrow()
@@ -3203,6 +3230,11 @@ impl Ui {
                         self.refresh_local_results();
                     }
                 }
+                Update::Network(letter) => {
+                    self.network_ready
+                        .set(self.network_ready.get() | 1 << (letter - b'A'));
+                    self.refresh_network_results();
+                }
                 Update::Results(job, worker, result) if job.generation == self.generation.get() => {
                     let paint_start = Instant::now();
                     let (files, unavailable) = match result {
@@ -3215,25 +3247,13 @@ impl Ui {
                         .filter(|file| settings.searches(Path::new(&file.target)))
                         .collect();
                     drop(settings);
-                    let filtered = (!content::is_content_query(&job.query))
-                        .then(|| filters::parse(&job.query))
-                        .flatten();
                     let found = if content::is_content_query(&job.query) {
                         files
-                    } else if let Some(filtered) = &filtered {
-                        if filtered.terms.trim().is_empty() {
-                            files
-                        } else {
-                            launcher::ranked_with(
-                                &filtered.terms,
-                                files.iter(),
-                                &self.learned.borrow(),
-                                &self.usage.borrow(),
-                            )
-                        }
                     } else {
                         if self.mode.get() == Mode::Files {
-                            if self.active_dialog.borrow().is_some() {
+                            if self.active_dialog.borrow().is_some()
+                                && !filters::has_filter(&job.query)
+                            {
                                 for folder in self.explorer_folders.borrow().iter() {
                                     let key = folder.target.to_string_lossy().to_lowercase();
                                     if !files
@@ -3253,9 +3273,7 @@ impl Ui {
                     };
                     let count = found.len();
                     self.found.replace(found);
-                    self.items_query.replace(
-                        filtered.map_or_else(|| job.query.clone(), |filtered| filtered.terms),
-                    );
+                    self.items_query.replace(job.query.clone());
                     self.unavailable.set(unavailable);
                     self.arrange(unavailable);
                     self.finish_search();
@@ -3484,7 +3502,9 @@ impl Ui {
                 let query = self.items_query.borrow().clone();
                 let found = self.found.borrow();
                 let mut pinned = Vec::new();
-                if chip.is_none() {
+                let filtered = filters::has_filter(&query);
+                let keywords = filters::keywords(&query);
+                if chip.is_none() && !filtered {
                     if mode == Mode::Search
                         && let Some(answer) = calc::candidate(&query, lang)
                     {
@@ -3531,16 +3551,16 @@ impl Ui {
                     && chip.is_none()
                     && !content::is_content_query(&query)
                     && !dict::is_dict_query(&query)
-                    && query.chars().count() >= 2
+                    && keywords.chars().count() >= 2
                     && calc::evaluate(&query).is_none()
                     && direct_path_candidate(&query).is_none()
                     && web::direct_candidate(&query, lang).is_none()
                 {
                     items.push(Candidate {
-                        name: format_content_action(lang, &query),
+                        name: format_content_action(lang, &keywords),
                         detail: text.content_action_detail.to_owned(),
                         kind: Kind::Action,
-                        target: OsString::from(content::content_action_target(&query)),
+                        target: OsString::from(content::content_action_target(&keywords)),
                         shell_item: None,
                         keywords: "",
                     });
@@ -4243,7 +4263,7 @@ impl Ui {
                     self.sync_field();
                     return;
                 }
-                let query = self.items_query.borrow().clone();
+                let query = filters::keywords(&self.items_query.borrow());
                 if let Some(dlg) = self.current_dialog()
                     && matches!(item.kind, Kind::File | Kind::Directory)
                     && let Some(path) = launcher::file_location(&item)
@@ -4299,7 +4319,7 @@ impl Ui {
         if let Some(dlg) = self.current_dialog()
             && matches!(item.kind, Kind::File | Kind::Directory)
         {
-            let query = self.items_query.borrow().clone();
+            let query = filters::keywords(&self.items_query.borrow());
             if !query.trim().is_empty() {
                 self.learned.borrow_mut().add(&query, &item.target);
                 let target = item.target.clone();
@@ -4585,7 +4605,7 @@ impl Ui {
         let Ok(data) = drag::file_data_object(path, icon_px) else {
             return;
         };
-        let query = self.items_query.borrow().clone();
+        let query = filters::keywords(&self.items_query.borrow());
         self.dragging.set(true);
         self.conceal_for_drag();
         let outcome = drag::run_drag(&data);
@@ -4647,7 +4667,7 @@ impl Ui {
             if item.kind != Kind::File {
                 return None;
             }
-            Some((drag::draggable_path(&item)?, area))
+            Some((drag::target_path(&item), area))
         });
         let Some((path, area)) = target else {
             preview::hide();
@@ -5672,7 +5692,9 @@ impl Ui {
             std::collections::hash_map::Entry::Vacant(entry) => {
                 let title = fonts.layout(&utf16(&item.name), &fonts.title, width, 22.0)?;
                 if !matches!(item.kind, Kind::Calc | Kind::Dict) {
-                    for range in matched_ranges(&item.name, &self.items_query.borrow()) {
+                    for range in
+                        matched_ranges(&item.name, &filters::keywords(&self.items_query.borrow()))
+                    {
                         unsafe { title.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range) }?;
                     }
                 }
@@ -6968,15 +6990,75 @@ fn resolve_scope(raw: &str) -> Option<PathBuf> {
         text.push('\\');
     }
     let path = PathBuf::from(text);
-    (path.is_absolute() && path.is_dir()).then_some(path)
+    (path.is_absolute() && walk::letter_of(&path).is_some()).then_some(path)
 }
 
-fn within(path: &Path, scope: &Path) -> bool {
-    let path = path.to_string_lossy().to_lowercase();
-    let scope = scope.to_string_lossy().to_lowercase();
-    let scope = scope.trim_end_matches('\\');
-    path.strip_prefix(scope)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+fn uses_network_drives(query: &str, letters: u32) -> bool {
+    let scope = match content::ContentQuery::parse(query) {
+        Some(content) => content.scope,
+        None => filters::parse(query).and_then(|filters| filters.scope),
+    };
+    scope.is_none_or(|raw| {
+        resolve_scope(&raw)
+            .and_then(|path| walk::letter_of(&path))
+            .is_some_and(|letter| letters & (1 << (letter - b'A')) != 0)
+    })
+}
+
+fn content_files(
+    query: &content::ContentQuery,
+    local_index: &mut Option<broker::LocalIndex>,
+    extra: &mut walk::ExtraDrives,
+    active: impl Fn() -> bool,
+) -> Vec<PathBuf> {
+    let extensions = &query.extensions;
+    let scope = match query.scope.as_deref() {
+        None => None,
+        Some(raw) => match resolve_scope(raw) {
+            Some(path) => Some(path),
+            None => return Vec::new(),
+        },
+    };
+    let scope = scope.as_deref();
+    let network = extra.content_candidates(extensions, scope, EXTRA_CONTENT_LIMIT);
+    if scope
+        .and_then(walk::letter_of)
+        .is_some_and(walk::is_network)
+    {
+        return network;
+    }
+    let mut candidates = match broker::content_candidates(extensions, scope) {
+        Ok(paths) if !paths.is_empty() => paths,
+        _ => crate::pipe::process_elevated()
+            .unwrap_or(false)
+            .then(|| {
+                local_index
+                    .get_or_insert_with(broker::LocalIndex::new)
+                    .content_candidates(extensions, scope)
+                    .ok()
+            })
+            .flatten()
+            .filter(|paths| scope.is_none() || !paths.is_empty())
+            .unwrap_or_else(|| match scope {
+                Some(folder) => content::files_in_while(folder, extensions, active),
+                None => content::fallback_user_files(extensions),
+            }),
+    };
+    candidates.extend(network);
+    candidates
+}
+
+fn rank_files<'a>(
+    query: &str,
+    files: impl Iterator<Item = &'a Candidate>,
+    learned: &Learned,
+    usage: &Usage,
+) -> Vec<Candidate> {
+    let keywords = filters::keywords(query);
+    if keywords.trim().is_empty() {
+        return files.cloned().collect();
+    }
+    launcher::ranked_with(&keywords, files, learned, usage)
 }
 
 fn with_extra(
@@ -6993,11 +7075,13 @@ fn with_extra(
     }
 }
 
-pub fn search_filtered(
-    filters: &filters::Filters,
-    local_index: &mut Option<broker::LocalIndex>,
-    extra: &mut walk::ExtraDrives,
-) -> io::Result<Vec<Candidate>> {
+pub fn file_request<T>(
+    query: &str,
+    run: impl FnOnce(&broker::CliQuery<'_>) -> io::Result<Vec<T>>,
+) -> io::Result<Vec<T>> {
+    let Some(filters) = filters::parse(query) else {
+        return run(&broker::launcher_query(query));
+    };
     if !filters.is_searchable() {
         return Ok(Vec::new());
     }
@@ -7018,20 +7102,7 @@ pub fn search_filtered(
     if filters.terms.trim().is_empty() {
         req.sort = SortBy::Modified;
     }
-    let raw = match broker::query_launcher_with(&req) {
-        Ok(items) => Ok(items),
-        Err(error) if crate::pipe::process_elevated().unwrap_or(false) => local_index
-            .get_or_insert_with(broker::LocalIndex::new)
-            .query_with(&req)
-            .or(Err(error)),
-        Err(error) => Err(error),
-    };
-    with_extra(raw, extra.search(&req)).map(|items| {
-        items
-            .into_iter()
-            .filter_map(|(path, directory)| launcher::from_path_kind(path, directory))
-            .collect()
-    })
+    run(&req)
 }
 
 fn expand_path_variables(text: &str) -> Option<String> {
@@ -7368,11 +7439,67 @@ fn composing(edit: HWND) -> bool {
 mod tests {
     use super::{
         CopyAction, Work, can_retry_file_query, ctrl_c_action, direct_path_candidate,
-        expand_path_variables, file_drop, notice_with_summary, query_files, word_start,
+        expand_path_variables, file_drop, file_request, notice_with_summary, query_files,
+        rank_files, uses_network_drives, word_start,
     };
+    use crate::launcher::from_path_kind;
+    use crate::usage::{Learned, Usage};
     use std::io;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn filter_only_queries_list_every_match_and_keywords_still_rank() {
+        let files: Vec<_> = ["report.pdf", "notes.txt"]
+            .into_iter()
+            .filter_map(|name| from_path_kind(std::path::Path::new(r"D:\Docs").join(name), false))
+            .collect();
+        let found = |query: &str| {
+            let (learned, usage) = (Learned::default(), Usage::default());
+            rank_files(query, files.iter(), &learned, &usage)
+        };
+        for query in [r"in:D:\Docs", "file:", "size:>100mb", "modified:7d"] {
+            assert!(found(query) == files, "{query}");
+        }
+        assert!(found(r"in:D:\Docs report") == files[..1]);
+        assert!(found("report") == files[..1]);
+    }
+
+    #[test]
+    fn file_requests_carry_filters_and_skip_unusable_ones() {
+        let scoped = file_request(r"in:d:/Docs size:>1kb report", |req| {
+            assert_eq!(req.query, "report");
+            assert_eq!(req.scope, Some(std::path::Path::new(r"d:\Docs")));
+            assert_eq!(req.min_size, Some(1025));
+            Ok(vec![1])
+        });
+        assert_eq!(scoped.unwrap(), [1]);
+        let plain = file_request("report", |req| {
+            assert_eq!((req.query, req.scope), ("report", None));
+            Ok(vec![2])
+        });
+        assert_eq!(plain.unwrap(), [2]);
+        for query in ["size:>", r"in:\\server\share report"] {
+            let skipped = file_request(query, |_| -> io::Result<Vec<u8>> { panic!("{query}") });
+            assert!(skipped.unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn finished_network_scan_only_repeats_queries_that_can_change() {
+        let z = 1 << 25;
+        for query in [
+            "report",
+            r"in:Z:\Docs",
+            r"in: budget in:z:\Docs",
+            "in: budget",
+        ] {
+            assert!(uses_network_drives(query, z), "{query}");
+        }
+        for query in [r"in:D:\Docs report", r"in: budget in:D:\Docs"] {
+            assert!(!uses_network_drives(query, z), "{query}");
+        }
+    }
 
     #[test]
     fn file_query_survives_six_timeouts_during_first_indexing() {
