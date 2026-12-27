@@ -930,7 +930,7 @@ fn used_size(record: &[u8]) -> usize {
     (u32_at(record, 24) as usize).min(record.len())
 }
 
-fn filetime_to_unix_secs(filetime: u64) -> u32 {
+pub(crate) fn filetime_to_unix_secs(filetime: u64) -> u32 {
     let secs = filetime / 10_000_000;
     if secs <= WINDOWS_EPOCH_DIFF_SECS {
         return 0;
@@ -1156,6 +1156,20 @@ fn i64_at(bytes: &[u8], offset: usize) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_requires_the_same_journal_and_a_readable_cursor() {
+        let journal = Journal {
+            id: 51,
+            first: 100,
+            next: 200,
+        };
+        assert!(journal.covers(&Catalog::new(51, 100)));
+        assert!(journal.covers(&Catalog::new(51, 200)));
+        assert!(!journal.covers(&Catalog::new(51, 99)));
+        assert!(!journal.covers(&Catalog::new(51, 201)));
+        assert!(!journal.covers(&Catalog::new(52, 150)));
+    }
 
     fn file_name_attr(parent: u64, namespace: u8, name: &str) -> Vec<u8> {
         let utf16: Vec<u16> = name.encode_utf16().collect();

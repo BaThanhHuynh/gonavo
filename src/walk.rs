@@ -9,25 +9,16 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
-use windows_sys::Win32::Storage::FileSystem::{
-    GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
-};
-use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOTE, DRIVE_REMOVABLE};
+use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+use windows_sys::Win32::System::WindowsProgramming::DRIVE_REMOTE;
 
 const ROOT_ID: u64 = 5;
 const FIRST_ID: u64 = 16;
 const MAX_ENTRIES: usize = 400_000;
-const LOCAL_TTL: Duration = Duration::from_secs(60);
-const REMOTE_TTL: Duration = Duration::from_secs(300);
+const TTL: Duration = Duration::from_secs(300);
 const DRIVE_CHECK: Duration = Duration::from_secs(2);
 const WALKERS: usize = 4;
 const SKIPPED: [&str; 2] = ["system volume information", "$recycle.bin"];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Reach {
-    Local,
-    Remote,
-}
 
 struct Built {
     catalog: Catalog,
@@ -43,7 +34,6 @@ struct State {
 
 struct Drive {
     letter: u8,
-    reach: Reach,
     state: Arc<Mutex<State>>,
 }
 
@@ -53,46 +43,17 @@ pub struct ExtraDrives {
     checked: Option<Instant>,
 }
 
-pub fn extra_drives() -> u32 {
+pub fn network_drives() -> impl Iterator<Item = u8> {
     let mask = unsafe { GetLogicalDrives() };
     (0..26u8)
-        .filter(|index| mask & (1 << index) != 0 && reach(b'A' + index).is_some())
-        .fold(0, |mask, index| mask | (1 << index))
+        .filter(move |index| mask & (1 << index) != 0)
+        .map(|index| b'A' + index)
+        .filter(|&letter| is_network(letter))
 }
 
-fn root_of(letter: u8) -> Vec<u16> {
-    format!("{}:\\\0", letter as char).encode_utf16().collect()
-}
-
-fn reach(letter: u8) -> Option<Reach> {
-    let root = root_of(letter);
-    match unsafe { GetDriveTypeW(root.as_ptr()) } {
-        DRIVE_REMOVABLE => Some(Reach::Local),
-        DRIVE_REMOTE => Some(Reach::Remote),
-        DRIVE_FIXED if !is_ntfs(&root) => Some(Reach::Local),
-        _ => None,
-    }
-}
-
-fn is_ntfs(root: &[u16]) -> bool {
-    let mut fs = [0u16; 32];
-    let success = unsafe {
-        GetVolumeInformationW(
-            root.as_ptr(),
-            std::ptr::null_mut(),
-            0,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            fs.as_mut_ptr(),
-            fs.len() as u32,
-        )
-    };
-    success == 0
-        || fs
-            .into_iter()
-            .take_while(|&unit| unit != 0)
-            .eq("NTFS".encode_utf16())
+pub fn is_network(letter: u8) -> bool {
+    let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+    unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
 }
 
 impl ExtraDrives {
@@ -110,20 +71,14 @@ impl ExtraDrives {
         }
         self.checked = Some(Instant::now());
         let settings = Settings::load();
-        let raw = unsafe { GetLogicalDrives() };
-        let wanted: Vec<(u8, Reach)> = (0..26u8)
-            .filter(|index| raw & (1 << index) != 0)
-            .map(|index| b'A' + index)
+        let wanted: Vec<u8> = network_drives()
             .filter(|&letter| settings.searches(Path::new(&format!("{}:\\", letter as char))))
-            .filter_map(|letter| reach(letter).map(|reach| (letter, reach)))
             .collect();
-        self.drives
-            .retain(|drive| wanted.contains(&(drive.letter, drive.reach)));
-        for (letter, reach) in wanted {
+        self.drives.retain(|drive| wanted.contains(&drive.letter));
+        for letter in wanted {
             if !self.drives.iter().any(|drive| drive.letter == letter) {
                 self.drives.push(Drive {
                     letter,
-                    reach,
                     state: Arc::new(Mutex::new(State {
                         built: None,
                         built_at: None,
@@ -138,12 +93,8 @@ impl ExtraDrives {
 
     fn kick_stale(&self) {
         for drive in &self.drives {
-            let ttl = match drive.reach {
-                Reach::Local => LOCAL_TTL,
-                Reach::Remote => REMOTE_TTL,
-            };
             let mut state = drive.state.lock().unwrap();
-            if state.scanning || state.built_at.is_some_and(|at| at.elapsed() < ttl) {
+            if state.scanning || state.built_at.is_some_and(|at| at.elapsed() < TTL) {
                 continue;
             }
             state.scanning = true;
@@ -446,7 +397,6 @@ mod tests {
             let index = catalog.search_index();
             Drive {
                 letter: b'X',
-                reach: Reach::Local,
                 state: Arc::new(Mutex::new(State {
                     built: Some(Built { catalog, index }),
                     built_at: Some(Instant::now()),

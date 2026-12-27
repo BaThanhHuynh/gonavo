@@ -1,4 +1,3 @@
-use crate::broker::fixed_drives;
 use crate::i18n::{
     ALL_SETTINGS, CheckedDay, Language, format_drive, format_update_available, format_update_done,
     format_update_last_checked, format_whats_new, strings,
@@ -47,9 +46,8 @@ use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, COLOR_BTNFACE, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW,
     COLOR_WINDOWTEXT, ClientToScreen, EndPaint, GetSysColor, InvalidateRect, PAINTSTRUCT,
-    SYS_COLOR_INDEX,
+    SYS_COLOR_INDEX, ValidateRect,
 };
-use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
@@ -71,6 +69,7 @@ const CLASS: &str = "GonavoSettingsWindow";
 const STYLE: u32 = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
 const FRAME_TICK: u32 = WM_APP + 12;
 const COPY_TIMER: usize = 2;
+const DRIVE_TIMER: usize = 3;
 const COPY_MS: u32 = 1800;
 const WHEEL_STEP: f32 = 48.0;
 const PAGE_UPDATES: usize = 2;
@@ -170,6 +169,7 @@ impl UpdateState {
 }
 
 enum UpdateEvent {
+    Drives(Vec<(char, String)>),
     Checked(bool),
     Installed(bool),
 }
@@ -193,8 +193,17 @@ struct Palette {
     hover: D2D1_COLOR_F,
 }
 
+struct CachedLayout {
+    text: String,
+    format: IDWriteTextFormat,
+    width: f32,
+    height: f32,
+    layout: IDWriteTextLayout,
+}
+
 struct Fonts {
     factory: IDWriteFactory,
+    layouts: RefCell<Vec<CachedLayout>>,
     body: IDWriteTextFormat,
     value: IDWriteTextFormat,
     bold: IDWriteTextFormat,
@@ -301,6 +310,7 @@ impl Flip {
 
 struct Surface {
     backend: Backend,
+    tiles: TileCache,
     target: ID2D1RenderTarget,
     brush: ID2D1SolidColorBrush,
     logo: Option<ID2D1Bitmap>,
@@ -331,6 +341,8 @@ struct Window {
     settings: Settings,
     startup: bool,
     drives: Vec<(char, String)>,
+    listing_drives: bool,
+    drives_pending: bool,
     service: Option<bool>,
     hits: Vec<(Hit, D2D_RECT_F)>,
     hovered: Option<Hit>,
@@ -605,31 +617,6 @@ fn system_dark() -> bool {
     status == 0 && value == 0
 }
 
-fn drive_volume_name(letter: char) -> String {
-    let root = wide(&format!("{letter}:\\"));
-    let mut name = [0u16; 128];
-    let ok = unsafe {
-        GetVolumeInformationW(
-            root.as_ptr(),
-            name.as_mut_ptr(),
-            name.len() as u32,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-            null_mut(),
-            0,
-        )
-    };
-    if ok == 0 {
-        return String::new();
-    }
-    let end = name
-        .iter()
-        .position(|&unit| unit == 0)
-        .unwrap_or(name.len());
-    String::from_utf16_lossy(&name[..end])
-}
-
 fn pick(collection: &IDWriteFontCollection, names: &[&str]) -> String {
     names
         .iter()
@@ -694,6 +681,7 @@ impl Fonts {
         let lead = DWRITE_TEXT_ALIGNMENT_LEADING;
         let center = DWRITE_TEXT_ALIGNMENT_CENTER;
         Ok(Self {
+            layouts: RefCell::default(),
             body: make(&text, 13.0, regular, lead, false)?,
             value: make(&text, 13.0, regular, DWRITE_TEXT_ALIGNMENT_TRAILING, false)?,
             bold: make(&text, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, lead, false)?,
@@ -710,9 +698,39 @@ impl Fonts {
         })
     }
 
+    fn layout(
+        &self,
+        text: &str,
+        format: &IDWriteTextFormat,
+        width: f32,
+        height: f32,
+    ) -> windows::core::Result<IDWriteTextLayout> {
+        let mut layouts = self.layouts.borrow_mut();
+        if let Some(cached) = layouts.iter().find(|entry| {
+            entry.format.as_raw() == format.as_raw()
+                && (entry.width - width).abs() < 0.001
+                && (entry.height - height).abs() < 0.001
+                && entry.text == text
+        }) {
+            return Ok(cached.layout.clone());
+        }
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let layout = unsafe { self.factory.CreateTextLayout(&units, format, width, height) }?;
+        if layouts.len() >= 192 {
+            layouts.drain(..64);
+        }
+        layouts.push(CachedLayout {
+            text: text.to_owned(),
+            format: format.clone(),
+            width,
+            height,
+            layout: layout.clone(),
+        });
+        Ok(layout)
+    }
+
     fn width(&self, text: &str, format: &IDWriteTextFormat) -> f32 {
-        let text: Vec<u16> = text.encode_utf16().collect();
-        unsafe { self.factory.CreateTextLayout(&text, format, 2000.0, 100.0) }
+        self.layout(text, format, 2000.0, 100.0)
             .and_then(|layout| {
                 let mut metrics = DWRITE_TEXT_METRICS::default();
                 unsafe { layout.GetMetrics(&mut metrics) }.map(|()| metrics)
@@ -721,16 +739,12 @@ impl Fonts {
     }
 
     fn height(&self, text: &str, format: &IDWriteTextFormat, width: f32) -> f32 {
-        let text: Vec<u16> = text.encode_utf16().collect();
-        unsafe {
-            self.factory
-                .CreateTextLayout(&text, format, width.max(1.0), 10_000.0)
-        }
-        .and_then(|layout| {
-            let mut metrics = DWRITE_TEXT_METRICS::default();
-            unsafe { layout.GetMetrics(&mut metrics) }.map(|()| metrics)
-        })
-        .map_or(0.0, |metrics| metrics.height)
+        self.layout(text, format, width.max(1.0), 10_000.0)
+            .and_then(|layout| {
+                let mut metrics = DWRITE_TEXT_METRICS::default();
+                unsafe { layout.GetMetrics(&mut metrics) }.map(|()| metrics)
+            })
+            .map_or(0.0, |metrics| metrics.height)
     }
 }
 
@@ -739,14 +753,6 @@ impl Window {
         let factory: ID2D1Factory =
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }?;
         let lang = settings.resolved_language();
-        let mask = fixed_drives() | crate::walk::extra_drives();
-        let drives = (0..26u8)
-            .filter(|index| mask & (1 << index) != 0)
-            .map(|index| {
-                let letter = (b'A' + index) as char;
-                (letter, drive_volume_name(letter))
-            })
-            .collect();
         let (update_tx, update_rx) = mpsc::channel();
         let status = update::status();
         let still = reduced_motion();
@@ -773,7 +779,9 @@ impl Window {
             page,
             settings,
             startup: settings::startup_enabled(),
-            drives,
+            drives: Vec::new(),
+            listing_drives: false,
+            drives_pending: false,
             service: crate::service::running(),
             hits: Vec::new(),
             hovered: None,
@@ -828,6 +836,28 @@ impl Window {
             SetWindowPos(hwnd, null_mut(), x, y, width, height, SWP_NOZORDER);
         }
         self.frame();
+        self.refresh_drives();
+    }
+
+    fn refresh_drives(&mut self) {
+        if self.hwnd.is_null() {
+            return;
+        }
+        if self.listing_drives {
+            self.drives_pending = true;
+            return;
+        }
+        self.listing_drives = true;
+        let sender = self.update_tx.clone();
+        let hwnd = self.hwnd as usize;
+        thread::spawn(move || {
+            if sender
+                .send(UpdateEvent::Drives(crate::media::list()))
+                .is_ok()
+            {
+                unsafe { PostMessageW(hwnd as HWND, UPDATE_DONE, 0, 0) };
+            }
+        });
     }
 
     fn frame(&self) {
@@ -841,7 +871,7 @@ impl Window {
         }
     }
 
-    fn surface(&mut self) -> Option<&Surface> {
+    fn ensure_surface(&mut self) -> Option<()> {
         if self.surface.is_none() {
             let dpi = unsafe { GetDpiForWindow(self.hwnd) } as f32;
             let flip = crate::glass::shared_device()
@@ -879,13 +909,14 @@ impl Window {
             let logo_large = logo_bitmap(&target, 72.0, dpi);
             self.surface = Some(Surface {
                 backend,
+                tiles: TileCache::new(dpi),
                 target,
                 brush,
                 logo,
                 logo_large,
             });
         }
-        self.surface.as_ref()
+        Some(())
     }
 
     fn palette(&self) -> Palette {
@@ -996,7 +1027,11 @@ impl Window {
         if let Some(clock) = &self.clock {
             clock.ack();
         }
+        if !self.ticking {
+            return;
+        }
         let moving = self.step();
+        unsafe { ValidateRect(self.hwnd, null()) };
         self.paint();
         if !moving {
             self.ticking = false;
@@ -1008,18 +1043,21 @@ impl Window {
 
     fn paint(&mut self) {
         let pal = self.palette();
-        let Some(surface) = self.surface() else {
+        if self.ensure_surface().is_none() {
+            return;
+        }
+        let Some(surface) = self.surface.as_ref() else {
             return;
         };
-        let target = surface.target.clone();
-        let brush = surface.brush.clone();
-        let logo = surface.logo.clone();
-        let logo_large = surface.logo_large.clone();
+        let target = &surface.target;
         let painter = Painter {
-            target: &target,
-            brush: &brush,
+            target,
+            brush: &surface.brush,
+            fonts: &self.fonts,
+            tiles: &surface.tiles,
         };
-        let mut hits = Vec::new();
+        let mut hits = std::mem::take(&mut self.hits);
+        hits.clear();
         unsafe {
             target.BeginDraw();
             target.Clear(Some(&pal.content));
@@ -1032,8 +1070,8 @@ impl Window {
         self.draw(
             &painter,
             &pal,
-            logo.as_ref(),
-            logo_large.as_ref(),
+            surface.logo.as_ref(),
+            surface.logo_large.as_ref(),
             &mut hits,
         );
         if layered {
@@ -1050,8 +1088,8 @@ impl Window {
             }
         }
         let result = unsafe { target.EndDraw(None, None) };
-        let presented = match self.surface.as_ref().map(|surface| &surface.backend) {
-            Some(Backend::Flip(flip)) => result.is_ok() && flip.present(),
+        let presented = match &surface.backend {
+            Backend::Flip(flip) => result.is_ok() && flip.present(),
             _ => result.is_ok(),
         };
         if !presented {
@@ -2265,14 +2303,17 @@ impl Window {
             return;
         }
         let current = slot.get();
-        let next = (current - delta / 120.0 * WHEEL_STEP).clamp(0.0, max);
+        let mut spring = drawn.get();
+        let next = wheel_target(&mut spring, current, delta, max);
         if (next - current).abs() > f32::EPSILON {
             slot.set(next);
             if self.hwnd.is_null() || self.still {
                 drawn.set(Spring::at(next));
+                self.invalidate();
+            } else {
+                drawn.set(spring);
+                self.wake();
             }
-            self.wake();
-            self.invalidate();
         }
     }
 
@@ -2281,6 +2322,7 @@ impl Window {
         self.set_page(page);
         if page == 1 {
             self.service = crate::service::running();
+            self.refresh_drives();
             self.search_scroll.set(0.0);
             self.search_drawn.set(Spring::at(0.0));
         }
@@ -2594,8 +2636,22 @@ impl Window {
 
     fn receive_updates(&mut self) {
         let events: Vec<UpdateEvent> = self.update_rx.try_iter().collect();
+        let mut changed_status = false;
         for event in events {
             self.update_state = match (event, &self.update_state) {
+                (UpdateEvent::Drives(drives), _) => {
+                    self.listing_drives = false;
+                    if std::mem::take(&mut self.drives_pending) {
+                        self.refresh_drives();
+                    }
+                    if self.drives != drives {
+                        self.drives = drives;
+                        self.hovered = None;
+                        self.hits.clear();
+                        self.invalidate();
+                    }
+                    continue;
+                }
                 (UpdateEvent::Checked(true), _) => UpdateState::settled(&update::status()),
                 (UpdateEvent::Checked(false), _) => UpdateState::CheckFailed,
                 (UpdateEvent::Installed(true), _) => UpdateState::Launched,
@@ -2604,8 +2660,11 @@ impl Window {
                 }
                 (UpdateEvent::Installed(false), state) => state.clone(),
             };
+            changed_status = true;
         }
-        self.sync_update();
+        if changed_status {
+            self.sync_update();
+        }
     }
 
     fn sync_update(&mut self) {
@@ -2684,9 +2743,85 @@ fn logo_bitmap(target: &ID2D1RenderTarget, logical: f32, dpi: f32) -> Option<ID2
     .ok()
 }
 
+fn wheel_target(drawn: &mut Spring, current: f32, delta: f32, max: f32) -> f32 {
+    let step = -delta / 120.0 * WHEEL_STEP;
+    let mut next = current + step;
+    if (next - drawn.x) * step < 0.0 {
+        next = drawn.x + step;
+    }
+    if step * drawn.v < 0.0 {
+        drawn.v = 0.0;
+    }
+    next.clamp(0.0, max)
+}
+
+struct TileCache {
+    scale: f32,
+    images: RefCell<HashMap<(Symbol, u32, u32), ID2D1Bitmap>>,
+}
+
+impl TileCache {
+    fn new(dpi: f32) -> Self {
+        Self {
+            scale: dpi / 96.0,
+            images: RefCell::default(),
+        }
+    }
+
+    fn get(
+        &self,
+        target: &ID2D1RenderTarget,
+        symbol: Symbol,
+        tint: u32,
+        size: f32,
+    ) -> windows::core::Result<ID2D1Bitmap> {
+        let key = (symbol, tint, size.to_bits());
+        if let Some(bitmap) = self.images.borrow().get(&key) {
+            return Ok(bitmap.clone());
+        }
+        let pixels = (size * self.scale).round() as u32;
+        let extent = D2D_SIZE_U {
+            width: pixels,
+            height: pixels,
+        };
+        let pixel_format = D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        };
+        let offscreen = unsafe {
+            target.CreateCompatibleRenderTarget(
+                None,
+                Some(&extent),
+                Some(&pixel_format),
+                D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
+            )
+        }?;
+        let brush = unsafe { offscreen.CreateSolidColorBrush(&white(1.0), None) }?;
+        unsafe {
+            offscreen.BeginDraw();
+            offscreen.Clear(Some(&black(0.0)));
+        }
+        let size = pixels as f32 / self.scale;
+        let result = symbols::tile(
+            &offscreen,
+            &brush,
+            symbol,
+            rect(0.0, 0.0, size, size),
+            color(tint, 1.0),
+        );
+        unsafe { offscreen.EndDraw(None, None) }?;
+        result?;
+        let bitmap = unsafe { offscreen.GetBitmap() }?;
+        self.images.borrow_mut().insert(key, bitmap.clone());
+        Ok(bitmap)
+    }
+}
+
 struct Painter<'a> {
     target: &'a ID2D1RenderTarget,
     brush: &'a ID2D1SolidColorBrush,
+    fonts: &'a Fonts,
+    tiles: &'a TileCache,
 }
 
 impl Painter<'_> {
@@ -2768,6 +2903,23 @@ impl Painter<'_> {
 
     fn text(&self, text: &str, format: &IDWriteTextFormat, area: D2D_RECT_F, color: D2D1_COLOR_F) {
         self.set(color);
+        if let Ok(layout) =
+            self.fonts
+                .layout(text, format, area.right - area.left, area.bottom - area.top)
+        {
+            unsafe {
+                self.target.DrawTextLayout(
+                    Vector2 {
+                        X: area.left,
+                        Y: area.top,
+                    },
+                    &layout,
+                    self.brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                )
+            };
+            return;
+        }
         let text: Vec<u16> = text.encode_utf16().collect();
         unsafe {
             self.target.DrawText(
@@ -2782,6 +2934,17 @@ impl Painter<'_> {
     }
 
     fn tile(&self, area: D2D_RECT_F, symbol: Symbol, tint: u32) {
+        if let Ok(tile) = self
+            .tiles
+            .get(self.target, symbol, tint, area.right - area.left)
+        {
+            let scale = self.tiles.scale;
+            let left = (area.left * scale).round() / scale;
+            let top = (area.top * scale).round() / scale;
+            let size = unsafe { tile.GetSize() };
+            self.bitmap(&tile, rect(left, top, left + size.width, top + size.height));
+            return;
+        }
         if symbols::tile(self.target, self.brush, symbol, area, color(tint, 1.0)).is_err() {
             self.round(area, (area.right - area.left) * 0.24, color(tint, 1.0));
         }
@@ -3478,6 +3641,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
             with(|window| window.tick());
             0
         }
+        WM_DEVICECHANGE => {
+            unsafe { SetTimer(hwnd, DRIVE_TIMER, 450, None) };
+            1
+        }
+        WM_TIMER if w == DRIVE_TIMER => {
+            unsafe { KillTimer(hwnd, DRIVE_TIMER) };
+            with(|window| window.refresh_drives());
+            0
+        }
         WM_TIMER if w == COPY_TIMER => {
             unsafe { KillTimer(hwnd, COPY_TIMER) };
             with(|window| {
@@ -3842,6 +4014,7 @@ mod tests {
                 unsafe { dc_target.BindDC(WinHdc(hdc), &sub) }.unwrap();
                 let target: ID2D1RenderTarget = windows::core::Interface::cast(&dc_target).unwrap();
                 let brush = unsafe { target.CreateSolidColorBrush(&white(1.0), None) }.unwrap();
+                let tiles = TileCache::new(dpi);
                 let logo = logo_bitmap(&target, 34.0, dpi);
                 let logo_large = logo_bitmap(&target, 72.0, dpi);
                 assert!(logo.is_some() && logo_large.is_some());
@@ -3855,6 +4028,8 @@ mod tests {
                     let painter = Painter {
                         target: &target,
                         brush: &brush,
+                        fonts: &window.fonts,
+                        tiles: &tiles,
                     };
                     let mut hits = Vec::new();
                     unsafe {
@@ -3994,6 +4169,7 @@ mod tests {
                 }
 
                 window.page = 1;
+                window.pill = Spring::at(pill_top(window.page));
                 window.high_contrast = false;
                 for (drive_list, service) in [
                     (Vec::new(), Some(true)),
@@ -4101,6 +4277,7 @@ mod tests {
 
                 for (page, state, just_updated, copied) in &cases {
                     window.page = *page;
+                    window.pill = Spring::at(pill_top(window.page));
                     window.update_state = state.clone();
                     window.just_updated = *just_updated;
                     window.copied = copied.then(Instant::now);
@@ -4165,6 +4342,74 @@ mod tests {
                 DeleteObject(hbm);
                 DeleteDC(hdc);
             }
+        }
+    }
+
+    #[test]
+    fn wheel_reverses_from_the_visible_position_and_keeps_fractional_steps() {
+        let mut spring = Spring { x: 73.0, v: 170.0 };
+        let up = wheel_target(&mut spring, 160.0, 30.0, 200.0);
+        assert_eq!(up, 61.0);
+        assert_eq!(spring.v, 0.0);
+        assert_eq!(wheel_target(&mut spring, up, 30.0, 200.0), 49.0);
+        spring.v = -200.0;
+        let down = wheel_target(&mut spring, 0.0, -120.0, 200.0);
+        assert_eq!(down, 121.0);
+        assert_eq!(spring.v, 0.0);
+        assert_eq!(wheel_target(&mut spring, down, -360.0, 200.0), 200.0);
+    }
+
+    #[test]
+    fn opposite_wheel_steps_return_to_the_same_target_while_moving() {
+        let mut spring = Spring { x: 17.9, v: -170.0 };
+        let down = wheel_target(&mut spring, 0.0, -120.0, 200.0);
+        assert_eq!(down, WHEEL_STEP);
+        spring = Spring { x: 31.2, v: 105.0 };
+        assert_eq!(wheel_target(&mut spring, down, 120.0, 200.0), 0.0);
+        assert_eq!(spring.v, 0.0);
+    }
+
+    #[test]
+    fn scrolling_reuses_layouts_without_mixing_fonts_or_wrapping_widths() {
+        let fonts = Fonts::new(Language::Vi).unwrap();
+        let note = strings(Language::Vi).search_dialog_note;
+        let first = fonts.layout(note, &fonts.small, 400.0, 40.0).unwrap();
+        let shifted = fonts.layout(note, &fonts.small, 400.0, 39.99997).unwrap();
+        assert_eq!(first.as_raw(), shifted.as_raw());
+        let narrow = fonts.layout(note, &fonts.small, 280.0, 40.0).unwrap();
+        let label = fonts.layout(note, &fonts.body, 400.0, 40.0).unwrap();
+        assert_ne!(first.as_raw(), narrow.as_raw());
+        assert_ne!(first.as_raw(), label.as_raw());
+    }
+
+    #[test]
+    fn drive_updates_preserve_search_page_and_exclusions() {
+        let settings = Settings {
+            excluded: "E".to_owned(),
+            ..Settings::default()
+        };
+        let mut window = Window::new(null_mut(), 0, settings).unwrap();
+        window.select_page(1);
+        let fixed = ('C', "Windows".to_owned());
+        let usb = ('E', "USB".to_owned());
+        for drives in [
+            vec![fixed.clone(), usb.clone()],
+            vec![fixed.clone()],
+            vec![fixed, usb],
+        ] {
+            window.listing_drives = true;
+            assert!(
+                window
+                    .update_tx
+                    .send(UpdateEvent::Drives(drives.clone()))
+                    .is_ok()
+            );
+            window.receive_updates();
+            assert_eq!(window.drives, drives);
+            assert!(!window.listing_drives);
+            assert_eq!(window.page, 1);
+            assert!(window.switch_on(Switch::Drive('C')));
+            assert!(!window.switch_on(Switch::Drive('E')));
         }
     }
 

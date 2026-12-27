@@ -111,6 +111,8 @@ const CLIPBOARD_TIMER: usize = 5;
 const WEB_DEBOUNCE_TIMER: usize = 6;
 const IDLE_TRIM_TIMER: usize = 7;
 const LIVE_RETRY_TIMER: usize = 8;
+const SCENE_RETRY_TIMER: usize = 9;
+const MEDIA_TIMER: usize = 10;
 const LIVE_INTERVAL: Duration = Duration::from_micros(16_667);
 const LIVE_MIN_INTERVAL: Duration = Duration::from_micros(14_500);
 const LIVE_RETRIES: u32 = 5;
@@ -359,6 +361,12 @@ struct Work {
     recent: bool,
 }
 
+struct MediaWork {
+    generation: u64,
+    query: String,
+    learned: Vec<String>,
+}
+
 enum WebJob {
     Suggest(u64, String, Language),
     Dict(u64, String, dict::DictQuery, Language, bool),
@@ -369,6 +377,7 @@ enum Update {
     Bookmarks(Vec<Candidate>),
     Recent(Vec<Candidate>),
     Results(Work, Duration, io::Result<Vec<Candidate>>),
+    Media(u64, Vec<Candidate>),
     Web(u64, String, Vec<String>),
     Dict(u64, String, Vec<Candidate>),
     ReleaseStatus,
@@ -552,6 +561,7 @@ struct Ui {
     edit: Cell<HWND>,
     edit_font: Cell<HFONT>,
     scene: RefCell<Option<Scene>>,
+    scene_retries: Cell<u8>,
     fonts: RefCell<Fonts>,
     theme: Cell<Theme>,
     luminance: Cell<f32>,
@@ -606,6 +616,8 @@ struct Ui {
     bookmarks_loading: Cell<bool>,
     actions: RefCell<Vec<Candidate>>,
     found: RefCell<Vec<Candidate>>,
+    file_matches: RefCell<Vec<Candidate>>,
+    attached_matches: RefCell<Vec<Candidate>>,
     items: RefCell<Vec<Candidate>>,
     items_query: RefCell<String>,
     row_cache: RefCell<HashMap<(usize, i32), RowLayouts>>,
@@ -623,6 +635,7 @@ struct Ui {
     icons: RefCell<HashMap<String, Icon>>,
     icon_channel: RefCell<Option<(Sender<Request>, Receiver<Image>)>>,
     outgoing: Sender<Work>,
+    media_outgoing: Sender<MediaWork>,
     incoming: Receiver<Update>,
     updates: Sender<Update>,
     web_outgoing: Sender<WebJob>,
@@ -718,6 +731,7 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         .or_else(|| Hotkey::parse(crate::settings::DEFAULT_HOTKEY))
         .ok_or_else(|| io::Error::other("Invalid default hotkey"))?;
     let (outgoing, work) = mpsc::channel();
+    let (media_outgoing, media_work) = mpsc::channel();
     let (updates, incoming) = mpsc::channel();
     let (web_outgoing, web_work) = mpsc::channel::<WebJob>();
     let (live_wake, live_woken) = mpsc::channel::<()>();
@@ -744,6 +758,7 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         edit: Cell::new(null_mut()),
         edit_font: Cell::new(null_mut()),
         scene: RefCell::new(None),
+        scene_retries: Cell::new(0),
         fonts: RefCell::new(Fonts::new(lang).map_err(io::Error::other)?),
         theme: Cell::new(initial_theme),
         luminance: Cell::new(0.35),
@@ -796,12 +811,14 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         mouse: Cell::new((i32::MIN, i32::MIN)),
         apps: RefCell::new(Vec::new()),
         apps_at: Cell::new(None),
-        apps_refreshing: Cell::new(true),
+        apps_refreshing: Cell::new(false),
         bookmarks: RefCell::new(Vec::new()),
         bookmarks_at: Cell::new(None),
         bookmarks_loading: Cell::new(false),
         actions: RefCell::new(crate::actions::candidates(lang)),
         found: RefCell::new(Vec::new()),
+        file_matches: RefCell::new(Vec::new()),
+        attached_matches: RefCell::new(Vec::new()),
         items: RefCell::new(Vec::new()),
         items_query: RefCell::new(String::new()),
         row_cache: RefCell::new(HashMap::new()),
@@ -819,6 +836,7 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         icons: RefCell::new(HashMap::new()),
         icon_channel: RefCell::new(None),
         outgoing,
+        media_outgoing,
         incoming,
         updates: updates.clone(),
         web_outgoing,
@@ -872,6 +890,8 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
     if hwnd.is_null() {
         return Err(io::Error::last_os_error());
     }
+    let registered = ui.register_hotkey();
+    ui.maybe_refresh_apps();
     let enable: BOOL = true.into();
     unsafe {
         DwmSetWindowAttribute(
@@ -881,25 +901,7 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
             size_of::<BOOL>() as u32,
         )
     };
-    ui.place();
-    let (width, height) = client_size(hwnd);
-    let mut scene_result = Scene::new(windows::Win32::Foundation::HWND(hwnd), width, height, 2);
-    for _ in 0..5 {
-        if scene_result.is_ok() {
-            break;
-        }
-        thread::sleep(Duration::from_millis(250));
-        scene_result = Scene::new(windows::Win32::Foundation::HWND(hwnd), width, height, 2);
-    }
-    let scene = scene_result.map_err(io::Error::other)?;
-    if uses_lens(ui.theme.get()) {
-        scene.enable_lens();
-    }
-    ui.scene.replace(Some(scene));
-    ui.clock.replace(Some(FrameClock::new(hwnd, FRAME_TICK)));
-    ui.icon_channel.replace(Some(icons::spawn(hwnd, ICON_DONE)));
     ui.add_tray();
-    let registered = ui.register_hotkey();
     let handle = hwnd as usize;
     thread::spawn(move || {
         while live_woken.recv().is_ok() {
@@ -922,6 +924,9 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
             }
         }
     });
+    let media_updates = updates.clone();
+    let media_generation = worker_generation.clone();
+    thread::spawn(move || media_worker(media_work, media_updates, media_generation, handle));
     let web_updates = updates.clone();
     thread::spawn(move || {
         while let Ok(job) = web_work.recv() {
@@ -954,13 +959,6 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
         ui.sync_update();
     }
     thread::spawn(move || {
-        if updates
-            .send(Update::Apps(launcher::applications()))
-            .is_err()
-        {
-            return;
-        }
-        unsafe { PostMessageW(handle as HWND, WORK_DONE, 0, 0) };
         let mut local_index: Option<broker::LocalIndex> = None;
         let mut extra = walk::ExtraDrives::new();
         loop {
@@ -1020,7 +1018,13 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
             } else if let Some(filters) = filters::parse(&job.query) {
                 search_filtered(&filters, &mut local_index, &mut extra)
             } else {
-                let raw = match broker::query_launcher(&job.query) {
+                let raw = match query_files(
+                    &job,
+                    &worker_generation,
+                    broker::query_launcher,
+                    crate::service::running,
+                ) {
+                    _ if worker_generation.load(Ordering::Relaxed) != job.generation => continue,
                     Ok(items) => Ok(items),
                     Err(error) if crate::pipe::process_elevated().unwrap_or(false) => local_index
                         .get_or_insert_with(broker::LocalIndex::new)
@@ -1090,6 +1094,140 @@ fn run_window(hotkey: Option<Hotkey>, visible: bool) -> io::Result<()> {
             ui.sync_field();
         }
     }
+}
+
+fn media_worker(
+    work: Receiver<MediaWork>,
+    updates: Sender<Update>,
+    latest: Arc<AtomicU64>,
+    hwnd: usize,
+) {
+    crate::pool::isolate_worker();
+    let mut local = None;
+    let mut pending = None;
+    let mut displayed = None;
+    while let Some(job) = pending.take().or_else(|| work.recv().ok()) {
+        let MediaWork {
+            generation,
+            query,
+            learned,
+        } = work.try_iter().last().unwrap_or(job);
+        let mut previous = None;
+        let started = Instant::now();
+        while latest.load(Ordering::Relaxed) == generation {
+            let mut retry = false;
+            let revision = match broker::media_revision() {
+                Ok(value) => {
+                    local = None;
+                    value
+                }
+                Err(_)
+                    if crate::pipe::process_elevated().unwrap_or(false)
+                        && crate::service::running() != Some(true) =>
+                {
+                    if local.is_none() {
+                        local = crate::media::Media::start(crate::media::internal_mask()).ok();
+                    }
+                    let Some(registry) = &local else {
+                        break;
+                    };
+                    registry.revision()
+                }
+                Err(error) => {
+                    retry = started.elapsed() < Duration::from_secs(90)
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::TimedOut
+                        )
+                        && crate::service::running() == Some(true);
+                    0
+                }
+            };
+            if previous != Some(revision) {
+                let paths = if revision == 0 {
+                    Ok(Vec::new())
+                } else {
+                    broker::attached_files(&query, local.as_ref())
+                };
+                if let Ok(paths) = paths {
+                    if latest.load(Ordering::Relaxed) != generation {
+                        break;
+                    }
+                    let mut files: Vec<_> = paths
+                        .into_iter()
+                        .filter_map(|(path, folder)| launcher::from_path_kind(path, folder))
+                        .collect();
+                    for target in &learned {
+                        if latest.load(Ordering::Relaxed) != generation {
+                            break;
+                        }
+                        let path = Path::new(target);
+                        if !files.iter().any(|file| file.target == target.as_str())
+                            && let Ok(meta) = std::fs::metadata(path)
+                            && let Some(item) =
+                                launcher::from_path_kind(path.to_owned(), meta.is_dir())
+                        {
+                            files.push(item);
+                        }
+                    }
+                    if !files.is_empty() || displayed == Some(generation) {
+                        displayed = (!files.is_empty()).then_some(generation);
+                        if updates.send(Update::Media(generation, files)).is_err() {
+                            return;
+                        }
+                        unsafe { PostMessageW(hwnd as HWND, WORK_DONE, 0, 0) };
+                    }
+                    previous = Some(revision);
+                }
+            }
+            if revision == 0 && !retry {
+                break;
+            }
+            match work.recv_timeout(Duration::from_millis(900)) {
+                Ok(next) => {
+                    pending = Some(next);
+                    break;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(_) => return,
+            }
+        }
+    }
+}
+
+fn can_retry_file_query(error: &io::Error, elapsed: Duration) -> bool {
+    if error.kind() == io::ErrorKind::NotFound {
+        return elapsed < Duration::from_secs(2);
+    }
+    elapsed < Duration::from_secs(90)
+        && (error.kind() == io::ErrorKind::TimedOut
+            || error.raw_os_error()
+                == Some(windows_sys::Win32::Foundation::ERROR_SEM_TIMEOUT as i32))
+}
+
+fn query_files<T>(
+    job: &Work,
+    latest: &AtomicU64,
+    mut query: impl FnMut(&str) -> io::Result<T>,
+    running: impl Fn() -> Option<bool>,
+) -> io::Result<T> {
+    while latest.load(Ordering::Relaxed) == job.generation {
+        let attempt = Instant::now();
+        let error = match query(&job.query) {
+            Ok(items) => return Ok(items),
+            Err(error) => error,
+        };
+        if !can_retry_file_query(&error, job.start.elapsed())
+            || latest.load(Ordering::Relaxed) != job.generation
+            || running() != Some(true)
+        {
+            return Err(error);
+        }
+        if let Some(delay) = Duration::from_millis(50).checked_sub(attempt.elapsed()) {
+            thread::sleep(delay);
+        }
+    }
+    Err(io::ErrorKind::Interrupted.into())
 }
 
 fn word_start(text: &[u16], caret: usize) -> usize {
@@ -1265,15 +1403,28 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
             _ => {}
         },
         _ if message == ui.taskbar_created && message != 0 => ui.add_tray(),
+        WM_DEVICECHANGE => {
+            unsafe { SetTimer(hwnd, MEDIA_TIMER, 1100, None) };
+        }
         WM_TIMER => match w {
+            MEDIA_TIMER => {
+                unsafe { KillTimer(hwnd, MEDIA_TIMER) };
+                if !matches!(ui.presence.get(), Presence::Hidden | Presence::Closing(_)) {
+                    ui.search_media(ui.generation.get(), ui.query().trim());
+                }
+            }
             SEARCH_STATUS_TIMER => {
                 unsafe { KillTimer(hwnd, SEARCH_STATUS_TIMER) };
-                if ui.searching.get() && !ui.panel_visible() {
+                if ui.searching.get() && !ui.refresh_local_results() && !ui.panel_visible() {
                     ui.message
                         .replace(strings(ui.lang.get()).searching.to_owned());
                     ui.panel_opened();
                     ui.invalidate();
                 }
+            }
+            SCENE_RETRY_TIMER => {
+                unsafe { KillTimer(hwnd, SCENE_RETRY_TIMER) };
+                ui.show(true);
             }
             CARET_TIMER => {
                 ui.caret_on.set(!ui.caret_on.get());
@@ -2242,7 +2393,7 @@ impl Ui {
             }
             self.add_tray();
         }
-        self.generation.set(self.generation.get() + 1);
+        self.next_generation();
         if self.mode.get() == Mode::Search && !self.field.borrow().text.is_empty() {
             self.changed();
         } else if lang_changed {
@@ -2253,21 +2404,19 @@ impl Ui {
     }
 
     fn maybe_refresh_apps(&self) {
-        if self.apps_refreshing.get() {
-            return;
-        }
-        let stale = self
-            .apps_at
-            .get()
-            .is_some_and(|at| at.elapsed() >= APPS_TTL);
-        if !stale {
+        if self.apps_refreshing.get()
+            || self.apps_at.get().is_some_and(|at| at.elapsed() < APPS_TTL)
+        {
             return;
         }
         self.apps_refreshing.set(true);
         let updates = self.updates.clone();
         let handle = self.hwnd.get() as usize;
         thread::spawn(move || {
-            if updates.send(Update::Apps(launcher::applications())).is_ok() {
+            let mut apps = launcher::applications();
+            apps.sort_by_cached_key(|item| fold(&item.name));
+            apps.shrink_to_fit();
+            if updates.send(Update::Apps(apps)).is_ok() {
                 unsafe { PostMessageW(handle as HWND, WORK_DONE, 0, 0) };
             }
         });
@@ -2330,9 +2479,48 @@ impl Ui {
         }
     }
 
+    fn ensure_scene(&self) -> bool {
+        if self.scene.borrow().is_some() {
+            return true;
+        }
+        let hwnd = self.hwnd.get();
+        let (width, height) = client_size(hwnd);
+        match Scene::new(windows::Win32::Foundation::HWND(hwnd), width, height, 2) {
+            Ok(scene) => {
+                self.scene.replace(Some(scene));
+                self.clock.replace(Some(FrameClock::new(hwnd, FRAME_TICK)));
+                self.icon_channel
+                    .replace(Some(icons::spawn(hwnd, ICON_DONE)));
+                self.scene_retries.set(0);
+                true
+            }
+            Err(error) => {
+                let retries = self.scene_retries.get();
+                if retries < 5 && unsafe { SetTimer(hwnd, SCENE_RETRY_TIMER, 250, None) } != 0 {
+                    self.scene_retries.set(retries + 1);
+                } else {
+                    self.scene_retries.set(0);
+                    alert(&error.to_string());
+                }
+                false
+            }
+        }
+    }
+
+    fn focus_input(&self) {
+        unsafe {
+            ShowWindow(self.hwnd.get(), SW_SHOW);
+            SetForegroundWindow(self.hwnd.get());
+            SetFocus(self.edit.get());
+        }
+    }
+
     fn show(&self, select: bool) {
         let hwnd = self.hwnd.get();
-        unsafe { KillTimer(hwnd, IDLE_TRIM_TIMER) };
+        unsafe {
+            KillTimer(hwnd, IDLE_TRIM_TIMER);
+            KillTimer(hwnd, SCENE_RETRY_TIMER);
+        }
         let was_hidden = unsafe { IsWindowVisible(hwnd) } == 0;
         if was_hidden {
             let detected = if self.settings.borrow().dialog_switch {
@@ -2368,6 +2556,14 @@ impl Ui {
         let mut before = RECT::default();
         unsafe { GetWindowRect(hwnd, &mut before) };
         self.place();
+        let first_show = self.scene.borrow().is_none();
+        if first_show {
+            self.focus_input();
+        }
+        if !self.ensure_scene() {
+            unsafe { ShowWindow(hwnd, SW_HIDE) };
+            return;
+        }
         let mut after = RECT::default();
         unsafe { GetWindowRect(hwnd, &mut after) };
         if was_hidden {
@@ -2391,10 +2587,10 @@ impl Ui {
         self.needs_full.set(true);
         self.presence.set(Presence::Opening(Instant::now()));
         let in_dialog = self.active_dialog.borrow().is_some();
+        if !first_show {
+            self.focus_input();
+        }
         unsafe {
-            ShowWindow(hwnd, SW_SHOW);
-            SetForegroundWindow(hwnd);
-            SetFocus(self.edit.get());
             if in_dialog {
                 SetWindowTextW(self.edit.get(), wide("").as_ptr());
             } else if select {
@@ -2408,6 +2604,9 @@ impl Ui {
             self.enter(Mode::Files);
         } else if self.mode.get() != Mode::Search || self.slots.borrow().is_empty() {
             self.enter(Mode::Search);
+        } else if was_hidden {
+            self.refresh_local_results();
+            self.search_media(self.generation.get(), self.query().trim());
         }
         self.auto_selected
             .set(!in_dialog && select && self.field_has_selection());
@@ -2511,6 +2710,10 @@ impl Ui {
         if self.presence.get() != Presence::Hidden || self.dragging.get() {
             return;
         }
+        self.next_generation();
+        self.finish_search();
+        self.file_matches.take();
+        self.attached_matches.take();
         {
             let mut found = self.found.borrow_mut();
             found.clear();
@@ -2570,13 +2773,13 @@ impl Ui {
     }
 
     fn animate(&self) {
+        let clock = self.clock.borrow();
+        let Some(clock) = clock.as_ref() else { return };
         if self.animating.replace(true) {
             return;
         }
         self.last_frame.set(Instant::now());
-        if let Some(clock) = self.clock.borrow().as_ref() {
-            clock.start();
-        }
+        clock.start();
     }
 
     fn stop_animation(&self) {
@@ -2686,14 +2889,21 @@ impl Ui {
         }
     }
 
-    fn changed(&self) {
-        preview::hide();
-        self.cancel_pending_drag();
-        let start = Instant::now();
-        self.sync_field();
+    fn next_generation(&self) -> u64 {
         let generation = self.generation.get().wrapping_add(1);
         self.generation.set(generation);
         self.latest_generation.store(generation, Ordering::Relaxed);
+        generation
+    }
+
+    fn changed(&self) {
+        preview::hide();
+        self.cancel_pending_drag();
+        self.file_matches.borrow_mut().clear();
+        self.attached_matches.borrow_mut().clear();
+        let start = Instant::now();
+        self.sync_field();
+        let generation = self.next_generation();
         let raw_query = self.query();
         let query = raw_query.trim();
         self.dict_loading.set(false);
@@ -2778,14 +2988,34 @@ impl Ui {
             self.arrange(false);
         } else {
             self.schedule_web(generation, query);
-            if !self.searching.replace(true) {
-                unsafe { SetTimer(self.hwnd.get(), SEARCH_STATUS_TIMER, 100, None) };
-            }
+            self.search_media(generation, query);
+            self.searching.set(true);
+            unsafe { SetTimer(self.hwnd.get(), SEARCH_STATUS_TIMER, 50, None) };
             let _ = self.outgoing.send(Work {
                 generation,
                 query: query.to_owned(),
                 start,
                 recent: false,
+            });
+        }
+    }
+
+    fn search_media(&self, generation: u64, query: &str) {
+        if matches!(self.mode.get(), Mode::Files | Mode::Search)
+            && !query.is_empty()
+            && !content::is_content_query(query)
+            && !dict::is_dict_query(query)
+        {
+            let mut learned = self.learned.borrow().targets_for(query);
+            let settings = self.settings.borrow();
+            learned.retain(|target| {
+                let path = Path::new(target);
+                path.is_absolute() && settings.searches(path)
+            });
+            let _ = self.media_outgoing.send(MediaWork {
+                generation,
+                query: query.to_owned(),
+                learned,
             });
         }
     }
@@ -2874,17 +3104,71 @@ impl Ui {
         ease((now - start).as_secs_f32() / PANEL_FADE)
     }
 
+    fn combined_matches(&self, query: &str) -> Vec<Candidate> {
+        launcher::ranked_with(
+            query,
+            self.apps
+                .borrow()
+                .iter()
+                .chain(self.actions.borrow().iter())
+                .chain(self.bookmarks.borrow().iter())
+                .chain(self.file_matches.borrow().iter())
+                .chain(self.attached_matches.borrow().iter()),
+            &self.learned.borrow(),
+            &self.usage.borrow(),
+        )
+    }
+
+    fn ranked_files(&self, query: &str) -> Vec<Candidate> {
+        launcher::ranked_with(
+            query,
+            self.file_matches
+                .borrow()
+                .iter()
+                .chain(self.attached_matches.borrow().iter()),
+            &self.learned.borrow(),
+            &self.usage.borrow(),
+        )
+    }
+
+    fn refresh_local_results(&self) -> bool {
+        if self.mode.get() != Mode::Search
+            || matches!(self.presence.get(), Presence::Hidden | Presence::Closing(_))
+        {
+            return false;
+        }
+        let raw = self.query();
+        let query = raw.trim();
+        if query.is_empty() || content::is_content_query(query) || dict::is_dict_query(query) {
+            return false;
+        }
+        let pending = self.searching.get();
+        let found = self.combined_matches(query);
+        if pending && found.is_empty() && calc::evaluate(query).is_none() {
+            return false;
+        }
+        self.finish_search();
+        if *self.found.borrow() == found && self.items_query.borrow().as_str() == query {
+            return true;
+        }
+        self.found.replace(found);
+        self.items_query.replace(query.to_owned());
+        self.arrange(!pending && self.unavailable.get());
+        true
+    }
+
     fn receive(&self) {
         for update in self.incoming.try_iter() {
             match update {
-                Update::Apps(mut apps) => {
-                    apps.sort_by_cached_key(|item| fold(&item.name));
-                    apps.shrink_to_fit();
+                Update::Apps(apps) => {
+                    let different = *self.apps.borrow() != apps;
                     self.apps.replace(apps);
                     self.apps_at.set(Some(Instant::now()));
                     self.apps_refreshing.set(false);
                     if self.mode.get() == Mode::Apps {
                         self.changed();
+                    } else if different {
+                        self.refresh_local_results();
                     }
                 }
                 Update::Bookmarks(mut bookmarks) => {
@@ -2893,18 +3177,30 @@ impl Ui {
                     self.bookmarks.replace(bookmarks);
                     self.bookmarks_at.set(Some(Instant::now()));
                     self.bookmarks_loading.set(false);
-                    if different
-                        && self.mode.get() == Mode::Search
-                        && !matches!(self.presence.get(), Presence::Hidden | Presence::Closing(_))
-                        && !self.query().trim().is_empty()
-                    {
-                        self.changed();
+                    if different {
+                        self.refresh_local_results();
                     }
                 }
                 Update::Recent(items) => {
                     self.recent.replace(Some((Instant::now(), items)));
                     if self.mode.get() == Mode::Files && self.items_query.borrow().is_empty() {
                         self.arrange(false);
+                    }
+                }
+                Update::Media(generation, mut files) if generation == self.generation.get() => {
+                    files.retain(|file| self.settings.borrow().searches(Path::new(&file.target)));
+                    if *self.attached_matches.borrow() == files {
+                        continue;
+                    }
+                    self.attached_matches.replace(files);
+                    if self.mode.get() == Mode::Files {
+                        let raw = self.query();
+                        let query = raw.trim();
+                        self.found.replace(self.ranked_files(query));
+                        self.items_query.replace(query.to_owned());
+                        self.arrange(false);
+                    } else {
+                        self.refresh_local_results();
                     }
                 }
                 Update::Results(job, worker, result) if job.generation == self.generation.get() => {
@@ -2918,14 +3214,13 @@ impl Ui {
                         .into_iter()
                         .filter(|file| settings.searches(Path::new(&file.target)))
                         .collect();
+                    drop(settings);
                     let filtered = (!content::is_content_query(&job.query))
                         .then(|| filters::parse(&job.query))
                         .flatten();
                     let found = if content::is_content_query(&job.query) {
-                        drop(settings);
                         files
                     } else if let Some(filtered) = &filtered {
-                        drop(settings);
                         if filtered.terms.trim().is_empty() {
                             files
                         } else {
@@ -2937,23 +3232,6 @@ impl Ui {
                             )
                         }
                     } else {
-                        let apps = self.apps.borrow();
-                        let actions = self.actions.borrow();
-                        let bookmarks = self.bookmarks.borrow();
-                        let learned = self.learned.borrow();
-                        for saved in learned.targets_for(&job.query) {
-                            let path = Path::new(&saved);
-                            if path.is_absolute()
-                                && settings.searches(path)
-                                && !files.iter().any(|file| file.target == saved.as_str())
-                                && std::fs::symlink_metadata(path).is_ok()
-                                && let Some(candidate) = launcher::from_path(path.to_path_buf())
-                            {
-                                files.push(candidate);
-                            }
-                        }
-                        drop(settings);
-                        let usage = self.usage.borrow();
                         if self.mode.get() == Mode::Files {
                             if self.active_dialog.borrow().is_some() {
                                 for folder in self.explorer_folders.borrow().iter() {
@@ -2966,17 +3244,11 @@ impl Ui {
                                     }
                                 }
                             }
-                            launcher::ranked_with(&job.query, files.iter(), &learned, &usage)
+                            self.file_matches.replace(files);
+                            self.ranked_files(&job.query)
                         } else {
-                            launcher::ranked_with(
-                                &job.query,
-                                apps.iter()
-                                    .chain(actions.iter())
-                                    .chain(bookmarks.iter())
-                                    .chain(files.iter()),
-                                &learned,
-                                &usage,
-                            )
+                            self.file_matches.replace(files);
+                            self.combined_matches(&job.query)
                         }
                     };
                     let count = found.len();
@@ -7095,9 +7367,69 @@ fn composing(edit: HWND) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        CopyAction, ctrl_c_action, direct_path_candidate, expand_path_variables, file_drop,
-        notice_with_summary, word_start,
+        CopyAction, Work, can_retry_file_query, ctrl_c_action, direct_path_candidate,
+        expand_path_variables, file_drop, notice_with_summary, query_files, word_start,
     };
+    use std::io;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn file_query_survives_six_timeouts_during_first_indexing() {
+        let job = Work {
+            generation: 1,
+            query: "startup.txt".into(),
+            start: Instant::now(),
+            recent: false,
+        };
+        let mut attempts = 0;
+        let result = query_files(
+            &job,
+            &AtomicU64::new(1),
+            |query| {
+                attempts += 1;
+                match attempts {
+                    1 => Err(io::ErrorKind::NotFound.into()),
+                    2..=7 => Err(io::ErrorKind::TimedOut.into()),
+                    _ => Ok(query.to_owned()),
+                }
+            },
+            || Some(true),
+        );
+        assert_eq!(result.unwrap(), job.query);
+        assert_eq!(attempts, 8);
+    }
+
+    #[test]
+    fn file_query_stops_retrying_on_change_expiry_or_service_stop() {
+        let latest = AtomicU64::new(1);
+        let job = Work {
+            generation: 1,
+            query: "startup.txt".into(),
+            start: Instant::now(),
+            recent: false,
+        };
+        let mut attempts = 0;
+        let mut busy = |_: &str| -> io::Result<()> {
+            attempts += 1;
+            Err(io::ErrorKind::TimedOut.into())
+        };
+        assert!(query_files(&job, &latest, &mut busy, || Some(false)).is_err());
+        latest.store(2, Ordering::Relaxed);
+        assert!(query_files(&job, &latest, &mut busy, || Some(true)).is_err());
+        assert_eq!(attempts, 1);
+        let timeout = io::Error::from(io::ErrorKind::TimedOut);
+        assert!(can_retry_file_query(&timeout, Duration::from_secs(27)));
+        assert!(!can_retry_file_query(&timeout, Duration::from_secs(90)));
+        assert!(!can_retry_file_query(
+            &io::ErrorKind::NotFound.into(),
+            Duration::from_secs(2)
+        ));
+        assert!(!can_retry_file_query(
+            &io::ErrorKind::PermissionDenied.into(),
+            Duration::ZERO
+        ));
+    }
 
     #[test]
     fn ctrl_c_copies_selected_item_unless_user_explicitly_selected_text() {

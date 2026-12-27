@@ -1,8 +1,8 @@
 ﻿#ifndef MyAppVersion
-  #define MyAppVersion "0.2.55"
+  #define MyAppVersion "0.2.56"
 #endif
 #ifndef MyAppTag
-  #define MyAppTag "v0.2.55"
+  #define MyAppTag "v0.2.56"
 #endif
 
 [Setup]
@@ -57,7 +57,7 @@ Name: "{autoprograms}\Gonavo"; Filename: "{app}\gonavo-launcher.exe"; IconFilena
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Gonavo"; ValueData: """{app}\gonavo-launcher.exe"" --background"; Flags: uninsdeletevalue; Tasks: startup
 
 [Run]
-Filename: "{app}\gonavo.exe"; Parameters: "install --service-only"; StatusMsg: "Starting Gonavo NTFS indexing service..."; Flags: runhidden waituntilterminated
+Filename: "{app}\gonavo.exe"; Parameters: "install --service-only"; StatusMsg: "Starting the Gonavo file indexing service..."; Flags: runhidden waituntilterminated
 Filename: "{app}\gonavo.exe"; Parameters: "disable {code:PrivacyDisables}"; StatusMsg: "Applying your privacy choices..."; Flags: runhidden waituntilterminated runasoriginaluser; Check: HasPrivacyDisables
 Filename: "{app}\gonavo-launcher.exe"; Description: "Launch Gonavo"; Flags: nowait postinstall skipifsilent runasoriginaluser
 Filename: "{app}\gonavo-launcher.exe"; Flags: nowait skipifnotsilent runasoriginaluser

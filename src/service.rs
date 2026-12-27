@@ -2,10 +2,11 @@ use crate::cli::say;
 use crate::pipe::process_elevated;
 use crate::settings::{self, LAUNCHER_EXE};
 use std::env;
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
 use std::fs;
 use std::io;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::{null, null_mut};
@@ -21,14 +22,17 @@ use windows::core::{Interface, PCWSTR};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA,
     ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_EXISTS, ERROR_SERVICE_NOT_ACTIVE, ERROR_SUCCESS,
-    HANDLE, NO_ERROR,
+    HANDLE, LocalFree, NO_ERROR,
 };
+use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 use windows_sys::Win32::Security::{
     DuplicateTokenEx, GetTokenInformation, ImpersonateLoggedOnUser, RevertToSelf,
-    SecurityIdentification, TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN, TokenElevationType,
-    TokenElevationTypeFull, TokenLinkedToken, TokenPrimary,
+    SECURITY_ATTRIBUTES, SecurityIdentification, TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN,
+    TokenElevationType, TokenElevationTypeFull, TokenLinkedToken, TokenPrimary,
 };
-use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT, MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -40,7 +44,7 @@ use windows_sys::Win32::System::RemoteDesktop::{
     WTSGetActiveConsoleSessionId, WTSQueryUserToken, WTSSESSION_NOTIFICATION,
 };
 use windows_sys::Win32::System::Services::*;
-use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+use windows_sys::Win32::System::SystemInformation::{GetSystemDirectoryW, GetTickCount64};
 use windows_sys::Win32::System::SystemServices::MAXIMUM_ALLOWED;
 use windows_sys::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, GetCurrentProcessId, OpenProcess,
@@ -125,11 +129,110 @@ unsafe extern "system" fn service_main(_count: u32, _arguments: *mut *mut u16) {
             thread::spawn(move || launch_in_session(active));
         }
     }
-    let code = match crate::broker::serve(false) {
+    let cache = service_cache(true);
+    if let Some(dir) = cache.as_deref() {
+        clear_snapshots(dir, true);
+    }
+    let code = match crate::broker::serve_with_cache(false, cache.as_deref()) {
         Ok(()) => NO_ERROR,
         Err(error) => error.raw_os_error().map_or(1, |code| code as u32),
     };
     report(SERVICE_STOPPED, code);
+}
+
+fn service_cache(create: bool) -> Option<PathBuf> {
+    let mut buffer = [0u16; 512];
+    let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if len == 0 || len >= buffer.len() {
+        return None;
+    }
+    let mut path = PathBuf::from(OsString::from_wide(&buffer[..len]));
+    for component in [
+        "config",
+        "systemprofile",
+        "AppData",
+        "Local",
+        "GonavoService",
+    ] {
+        path.push(component);
+        if create && component == "GonavoService" && !path.try_exists().ok()? {
+            let mut descriptor = null_mut();
+            let sddl = wide("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+            if unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(),
+                    1,
+                    &mut descriptor,
+                    null_mut(),
+                )
+            } == 0
+            {
+                return None;
+            }
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            };
+            let created = unsafe { CreateDirectoryW(wide_path(&path).as_ptr(), &attributes) };
+            unsafe { LocalFree(descriptor) };
+            if created == 0 {
+                return None;
+            }
+        }
+        let meta = fs::symlink_metadata(&path).ok()?;
+        if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return None;
+        }
+    }
+    Some(path)
+}
+
+fn snapshot_file(name: &str, temporary: bool) -> bool {
+    let Some((key, suffix)) = name.split_once('.') else {
+        return false;
+    };
+    if key.len() != 36
+        || !key.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+    {
+        return false;
+    }
+    if suffix == "bin" {
+        return !temporary;
+    }
+    suffix
+        .strip_suffix(".tmp")
+        .and_then(|s| s.split_once('-'))
+        .is_some_and(|(pid, time)| pid.parse::<u32>().is_ok() && time.parse::<u128>().is_ok())
+}
+
+fn clear_snapshots(dir: &Path, temporary_only: bool) {
+    let Ok(files) = fs::read_dir(dir) else { return };
+    for file in files.flatten() {
+        if file
+            .file_name()
+            .to_str()
+            .is_some_and(|name| snapshot_file(name, temporary_only))
+            && file.metadata().is_ok_and(|meta| {
+                meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+            })
+        {
+            let _ = fs::remove_file(file.path());
+        }
+    }
+}
+
+fn remove_service_cache() {
+    if let Some(dir) = service_cache(false) {
+        clear_snapshots(&dir, false);
+        let _ = fs::remove_dir(dir);
+    }
 }
 
 struct OwnedWinHandle(HANDLE);
@@ -629,6 +732,7 @@ pub fn uninstall_service_only() -> io::Result<()> {
             return Err(io::Error::last_os_error());
         }
     }
+    remove_service_cache();
     if let Ok(program) = env::current_exe()
         && let Some(dir) = program.parent()
     {
@@ -916,6 +1020,7 @@ pub fn uninstall() -> io::Result<()> {
             say("Đã gỡ dịch vụ Gonavo.", "Removed the Gonavo service.")
         );
     }
+    remove_service_cache();
     let target = install_dir()?;
     stop_processes_in(&target);
     remove_from_path(&target);
@@ -958,6 +1063,19 @@ mod tests {
     use super::*;
 
     const DIR: &str = r"C:\Program Files\Gonavo";
+
+    #[test]
+    fn snapshot_cleanup_only_matches_volume_files() {
+        let key = "17773a1e-9fa9-4c77-8aa8-56138cf4a07c";
+        assert!(snapshot_file(&format!("{key}.bin"), false));
+        assert!(!snapshot_file(&format!("{key}.bin"), true));
+        for temporary in [true, false] {
+            assert!(snapshot_file(&format!("{key}.22-14123.tmp"), temporary));
+            assert!(!snapshot_file(&format!("{key}.notes.tmp"), temporary));
+            assert!(!snapshot_file(&format!("{key}.bin.bak"), temporary));
+            assert!(!snapshot_file("sample.bin", temporary));
+        }
+    }
 
     #[test]
     fn adds_directory_once() {

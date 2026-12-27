@@ -126,7 +126,14 @@ fn set_size_at(sizes: &mut [u32], large: &mut FastLargeMap, pos: usize, size: u6
     }
 }
 
-const MAGIC: &[u8; 8] = b"GONAVO03";
+const MAGIC: &[u8; 8] = b"GONAVO04";
+const SNAPSHOT_HEADER: usize = 48;
+const SNAPSHOT_BUFFER: usize = 256 * 1024;
+const SORTED: u8 = 1;
+const MFT_META: u8 = 2;
+const DIRECTORY: u8 = 1;
+const STALE_META: u8 = 2;
+const ASCII_NAME: u8 = 4;
 const MFT_RECORD_MASK: u64 = (1 << 48) - 1;
 const MAX_RECORDS: usize = 1 << 32;
 pub const DATA_OVERWRITE: u32 = 0x1;
@@ -2794,6 +2801,10 @@ impl Catalog {
         }
         self.slots = slots;
         self.extra = extra;
+        self.finish_layout(text, marks);
+    }
+
+    fn finish_layout(&mut self, text: usize, marks: Vec<u32>) {
         self.rows = self.entries.len();
         self.text = text;
         let (grams, lengths, chars) = block_summaries(&self.names[..text], &marks);
@@ -3090,102 +3101,262 @@ impl Catalog {
     }
 
     pub fn read(file: std::fs::File) -> io::Result<Self> {
+        Self::read_if_current(file, |_| true)
+    }
+
+    pub(crate) fn read_if_current(
+        file: std::fs::File,
+        current: impl FnOnce(&Self) -> bool,
+    ) -> io::Result<Self> {
         let length = file.metadata()?.len();
-        let mut reader = BufReader::new(file);
-        let header = read_array::<32>(&mut reader)?;
+        let mut reader = BufReader::with_capacity(
+            SNAPSHOT_BUFFER,
+            flate2::CrcReader::new((&file).take(length.saturating_sub(4))),
+        );
+        let header = read_array::<SNAPSHOT_HEADER>(&mut reader)?;
         let count = u64::from_le_bytes(header[24..32].try_into().unwrap());
-        if &header[..8] != MAGIC || count > length.saturating_sub(32) / 33 {
+        if &header[..8] != MAGIC
+            || count > length.saturating_sub(SNAPSHOT_HEADER as u64 + 4) / 32
+            || count >= 1 << 31
+            || header[44] & !(SORTED | MFT_META) != 0
+        {
             return Err(invalid_data());
         }
-        let record_limit = (count as usize).saturating_mul(16).max(1 << 22);
+        let count = count as usize;
+        let record_limit = (count * 16).max(1 << 22);
         let journal_id = u64::from_le_bytes(header[8..16].try_into().unwrap());
         let cursor = i64::from_le_bytes(header[16..24].try_into().unwrap());
         let mut catalog = Self::new(journal_id, cursor);
+        if !current(&catalog) {
+            return Err(invalid_data());
+        }
+        let text = u32::from_le_bytes(header[32..36].try_into().unwrap()) as usize;
+        let names = u32::from_le_bytes(header[36..40].try_into().unwrap()) as usize;
+        let slots = u32::from_le_bytes(header[40..44].try_into().unwrap()) as usize;
+        let sorted = header[44] & SORTED != 0;
+        catalog.has_mft_meta = header[44] & MFT_META != 0;
+        if slots > record_limit
+            || text > names
+            || names as u64 > length.saturating_mul(4)
+            || (sorted && text < count)
+            || (!sorted && names != 0)
+        {
+            return Err(invalid_data());
+        }
+        let headroom = (count / 64).max(1024);
         catalog
             .entries
-            .try_reserve(count as usize)
+            .try_reserve_exact(count + headroom)
             .map_err(io::Error::other)?;
         catalog
             .sizes
-            .try_reserve(count as usize)
+            .try_reserve_exact(count + headroom)
             .map_err(io::Error::other)?;
         catalog
             .modified
-            .try_reserve(count as usize)
+            .try_reserve_exact(count + headroom)
             .map_err(io::Error::other)?;
+        catalog
+            .slots
+            .try_reserve_exact(slots + headroom)
+            .map_err(io::Error::other)?;
+        catalog.slots.resize(slots, 0);
+        catalog
+            .names
+            .try_reserve_exact(names + headroom * 16)
+            .map_err(io::Error::other)?;
+        let mut originals = Vec::new();
+        originals
+            .try_reserve_exact(names - text)
+            .map_err(io::Error::other)?;
+        let mut marks = Vec::with_capacity(count.div_ceil(MARK));
         let mut name_buf = [0u16; 255];
-        for _ in 0..count {
+        let mut bytes = [0; 510];
+        let mut encoded = [0; 768];
+        let mut previous = 0;
+        for pos in 0..count {
             let record = read_array::<31>(&mut reader)?;
             let name_length = u16::from_le_bytes(record[29..31].try_into().unwrap());
-            if name_length == 0 || name_length > 255 || record[28] > 1 {
+            let flags = record[28];
+            if !(1..=255).contains(&name_length)
+                || flags & !(DIRECTORY | STALE_META | ASCII_NAME) != 0
+            {
                 return Err(invalid_data());
             }
             let len = usize::from(name_length);
-            let mut bytes = [0; 510];
-            reader.read_exact(&mut bytes[..len * 2])?;
-            for (dst, pair) in name_buf[..len]
-                .iter_mut()
-                .zip(bytes[..len * 2].as_chunks::<2>().0.iter())
-            {
-                *dst = u16::from_le_bytes(*pair);
-            }
-            let name = &name_buf[..len];
-            validate_name(name)?;
+            let name = if flags & ASCII_NAME != 0 {
+                reader.read_exact(&mut bytes[..len])?;
+                let ascii = &bytes[..len];
+                if !ascii.is_ascii()
+                    || matches!(ascii, b"." | b"..")
+                    || ascii.iter().any(|b| matches!(b, 0 | 47 | 58 | 92))
+                {
+                    return Err(invalid_data());
+                }
+                ascii
+            } else {
+                reader.read_exact(&mut bytes[..len * 2])?;
+                for (dst, pair) in name_buf[..len]
+                    .iter_mut()
+                    .zip(bytes[..len * 2].as_chunks::<2>().0)
+                {
+                    *dst = u16::from_le_bytes(*pair);
+                }
+                validate_name(&name_buf[..len])?;
+                let used = encode_into_slice(&name_buf[..len], &mut encoded);
+                &encoded[..used]
+            };
             let id = u64::from_le_bytes(record[..8].try_into().unwrap());
             let number = record_number(id)
-                .filter(|&number| number < record_limit)
+                .filter(|&number| number < slots)
                 .ok_or_else(invalid_data)?;
             let size = u64::from_le_bytes(record[16..24].try_into().unwrap());
             let modified = u32::from_le_bytes(record[24..28].try_into().unwrap());
-            let directory = record[28] != 0;
+            let directory = flags & DIRECTORY != 0;
             if !is_indexable(id) {
                 return Err(invalid_data());
             }
-            if let Some(&slot) = catalog.slots.get(number)
-                && let Some(position) = slot.checked_sub(1)
-            {
+            if let Some(position) = catalog.slots[number].checked_sub(1) {
                 let existing = &catalog.entries[position as usize];
                 if existing.id != id || directory || existing.directory {
                     return Err(invalid_data());
                 }
+                catalog
+                    .extra
+                    .entry(number as u32)
+                    .or_default()
+                    .push(pos as u32);
+            } else {
+                catalog.slots[number] = pos as u32 + 1;
             }
-            catalog.insert_link_utf16(
+            let start = if sorted {
+                let start = catalog.names.len();
+                if pos % MARK == 0 {
+                    marks.push(start as u32);
+                }
+                fold_into(name, &mut catalog.names);
+                let folded = &catalog.names[start..];
+                if catalog.names.len() >= text
+                    || (pos > 0 && &catalog.names[previous..start - 1] > folded)
+                {
+                    return Err(invalid_data());
+                }
+                previous = start;
+                let offset = if folded == name {
+                    start
+                } else {
+                    let offset = text + originals.len();
+                    originals.extend_from_slice(name);
+                    if text + originals.len() > names {
+                        return Err(invalid_data());
+                    }
+                    offset
+                };
+                catalog.names.push(0);
+                offset as u32
+            } else {
+                catalog.push_name(name)
+            };
+            catalog.entries.push(Entry {
                 id,
-                u64::from_le_bytes(record[8..16].try_into().unwrap()),
+                parent: u64::from_le_bytes(record[8..16].try_into().unwrap()),
+                start,
+                length: name.len() as u16,
                 directory,
-                name,
-                size,
-                modified,
-            );
+                noise: 0,
+            });
+            catalog.sizes.push(0);
+            catalog.set_slot_size(pos, size);
+            catalog.modified.push(modified);
+            if flags & STALE_META != 0 {
+                catalog.mark_meta_stale(id);
+            }
         }
-        if reader.read(&mut [0; 1])? != 0 {
+        if reader.read(&mut [0; 1])? != 0
+            || reader.get_ref().crc().sum() != u32::from_le_bytes(read_array::<4>(&mut &file)?)
+        {
             return Err(invalid_data());
+        }
+        if sorted {
+            if catalog.names.len() != text || text + originals.len() != names {
+                return Err(invalid_data());
+            }
+            catalog.names.extend_from_slice(&originals);
+            drop(originals);
+            catalog.finish_layout(text, marks);
         }
         Ok(catalog)
     }
 
-    pub fn write(&self, file: &std::fs::File) -> io::Result<()> {
-        let mut writer = BufWriter::new(file);
+    pub fn store(&self, path: &Path) -> io::Result<()> {
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?;
+        let temporary = path.with_extension(format!(
+            "{}-{}.tmp",
+            std::process::id(),
+            timestamp.as_nanos()
+        ));
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        let result = self.write(&file);
+        drop(file);
+        let result = result.and_then(|()| std::fs::rename(&temporary, path));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        result
+    }
+
+    pub fn write(&self, mut file: &std::fs::File) -> io::Result<()> {
+        let mut writer = BufWriter::with_capacity(SNAPSHOT_BUFFER, flate2::CrcWriter::new(file));
         writer.write_all(MAGIC)?;
         writer.write_all(&self.journal_id.to_le_bytes())?;
         writer.write_all(&self.cursor.to_le_bytes())?;
         writer.write_all(&(self.len() as u64).to_le_bytes())?;
+        let sorted = self.settled
+            && self.changed.is_empty()
+            && self.free.is_empty()
+            && self.rows == self.entries.len();
+        let text = if sorted { self.text } else { 0 };
+        let names = if sorted { self.names.len() } else { 0 };
+        for length in [text, names, self.slots.len()] {
+            writer.write_all(
+                &u32::try_from(length)
+                    .map_err(|_| invalid_data())?
+                    .to_le_bytes(),
+            )?;
+        }
+        let flags = (u8::from(sorted) * SORTED) | (u8::from(self.has_mft_meta) * MFT_META);
+        writer.write_all(&[flags, 0, 0, 0])?;
         for (pos, entry) in self.entries.iter().enumerate() {
             if entry.id == FREE {
                 continue;
             }
-            let name = decode(self.name(entry));
+            let name = self.name(entry);
             writer.write_all(&entry.id.to_le_bytes())?;
             writer.write_all(&entry.parent.to_le_bytes())?;
             writer.write_all(&self.file_size(pos).to_le_bytes())?;
             writer.write_all(&self.modified[pos].to_le_bytes())?;
-            writer.write_all(&[u8::from(entry.directory)])?;
-            writer.write_all(&(name.len() as u16).to_le_bytes())?;
-            for unit in &name {
-                writer.write_all(&unit.to_le_bytes())?;
+            let flags = (u8::from(entry.directory) * DIRECTORY)
+                | (u8::from(self.is_meta_stale(entry.id)) * STALE_META);
+            if name.is_ascii() {
+                writer.write_all(&[flags | ASCII_NAME])?;
+                writer.write_all(&entry.length.to_le_bytes())?;
+                writer.write_all(name)?;
+            } else {
+                let units = decode(name);
+                writer.write_all(&[flags])?;
+                writer.write_all(&(units.len() as u16).to_le_bytes())?;
+                for unit in units {
+                    writer.write_all(&unit.to_le_bytes())?;
+                }
             }
         }
         writer.flush()?;
+        file.write_all(&writer.get_ref().crc().sum().to_le_bytes())?;
         file.sync_all()
     }
 }
@@ -5175,6 +5346,83 @@ mod tests {
         assert_eq!(catalog.counts(), (1, 1));
         let found = full(&mut catalog, "D:\\", "txt", 20);
         assert_eq!(found.paths, [PathBuf::from(r"D:\folder\new.txt")]);
+    }
+
+    #[test]
+    fn sorted_snapshot_is_searchable_before_and_after_journal_replay() {
+        let mut catalog = Catalog::new(23, 1500);
+        catalog.insert(record(20, 5, true, "Đồ án", 0));
+        for id in 21..350 {
+            catalog.insert(record_meta(
+                id,
+                20,
+                false,
+                &format!("Report_{id}.txt"),
+                id,
+                12,
+            ));
+        }
+        catalog.insert_link(record(22, 5, false, "Tài liệu.txt", 0));
+        catalog.insert(record_meta(400, 20, false, "large.zip", 9 << 30, 54));
+        catalog.mark_meta_stale(22);
+        catalog.mark_meta_stale(280);
+        catalog.set_has_mft_meta(false);
+        catalog.remove_unreachable();
+        let path = std::env::temp_dir().join(format!("gonavo-ready-{}.bin", std::process::id()));
+        catalog.store(&path).unwrap();
+        let mut loaded = Catalog::read(std::fs::File::open(&path).unwrap()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(loaded.settled && loaded.changed.is_empty());
+        assert_eq!(loaded.names, catalog.names);
+        assert_eq!(loaded.marks, catalog.marks);
+        assert_eq!(loaded.grams, catalog.grams);
+        assert_eq!(loaded.stale_meta_count(), 2);
+        assert!(loaded.is_meta_stale(22) && loaded.is_meta_stale(280));
+        assert!(!loaded.has_mft_meta());
+        assert!(loaded.is_multi_link(22));
+        assert_eq!(
+            loaded.entry_meta(loaded.slot_of_id(400).unwrap()),
+            Some((false, 9 << 30, 54))
+        );
+        let mut index = loaded.search_index();
+        assert_eq!(
+            index.search(&loaded, "D:\\", "tai lieu", 1).paths,
+            [PathBuf::from(r"D:\Tài liệu.txt")]
+        );
+        for item in [
+            record(23, 20, false, "bản mới.txt", RENAME_NEW_NAME),
+            record(24, 20, false, "Report_24.txt", FILE_DELETE),
+            record(900, 20, false, "mới.csv", FILE_CREATE),
+        ] {
+            assert!(loaded.apply(item));
+        }
+        index.update(&mut loaded);
+        assert_eq!(index.search(&loaded, "D:\\", "moi", 5).total, 2);
+        assert_eq!(index.search(&loaded, "D:\\", "report_23.txt", 5).total, 0);
+        assert_eq!(index.search(&loaded, "D:\\", "report_24.txt", 5).total, 0);
+    }
+
+    #[test]
+    fn snapshot_rejects_damage_and_an_expired_checkpoint() {
+        let path = std::env::temp_dir().join(format!("gonavo-check-{}.bin", std::process::id()));
+        let mut catalog = Catalog::new(9, 12);
+        catalog.insert(record(20, 5, false, "document.docx", 0));
+        catalog.remove_unreachable();
+        catalog.store(&path).unwrap();
+        let open = || std::fs::File::open(&path).unwrap();
+        assert!(Catalog::read_if_current(open(), |c| c.cursor > 12).is_err());
+        let original = std::fs::read(&path).unwrap();
+        for at in [0, 8, SNAPSHOT_HEADER + 16, original.len() - 1] {
+            let mut bytes = original.clone();
+            bytes[at] ^= 1;
+            std::fs::write(&path, bytes).unwrap();
+            assert!(Catalog::read(open()).is_err());
+        }
+        std::fs::write(&path, &original[..original.len() - 5]).unwrap();
+        assert!(Catalog::read(open()).is_err());
+        catalog.store(&path).unwrap();
+        assert_eq!(Catalog::read(open()).unwrap().counts(), (1, 0));
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

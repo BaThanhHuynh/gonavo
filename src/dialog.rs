@@ -1107,7 +1107,7 @@ fn wacos_candidates() -> Vec<PathBuf> {
             }
         }
     }
-    let drives = crate::broker::fixed_drives();
+    let drives = crate::broker::local_drives();
     for index in 0..26 {
         if drives & (1 << index) != 0 {
             let drive = char::from(b'A' + index);

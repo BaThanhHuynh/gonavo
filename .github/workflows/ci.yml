@@ -29,3 +29,60 @@ jobs:
 
       - name: Build release
         run: cargo build --release --locked
+
+      - name: Verify service restart and attached volumes
+        if: github.event_name == 'push' && runner.environment == 'github-hosted'
+        timeout-minutes: 8
+        env:
+          GONAVO_TEST_RUNNER: ${{ runner.environment }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path .\target\release\gonavo.exe).Path
+          $cache = Join-Path ([Environment]::SystemDirectory) 'config\systemprofile\AppData\Local\GonavoService'
+          if ((Get-Service -Name Gonavo -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $cache)) {
+              throw 'Máy thử đã có dịch vụ hoặc chỉ mục Gonavo.'
+          }
+          $volume = mountvol.exe "$env:SystemDrive\" /L
+          if ($volume -notmatch '\{([0-9a-f-]{36})\}') { throw 'Không xác định được ổ hệ thống.' }
+          $snapshot = Join-Path $cache "$($Matches[1]).bin"
+          $key = [guid]::NewGuid().ToString('N')
+          $before = Join-Path $env:PUBLIC "$key-before.txt"
+          $after = Join-Path $env:PUBLIC "$key-after.txt"
+
+          function Test-GonavoStartup([string]$expected) {
+              $timer = [Diagnostics.Stopwatch]::StartNew()
+              Start-Service -Name Gonavo
+              do {
+                  $hits = @(& $exe q $key --files --in $env:PUBLIC)
+                  if ($LASTEXITCODE -ne 2) { break }
+                  Start-Sleep -Milliseconds 100
+              } while ($timer.Elapsed.TotalSeconds -lt 90)
+              if ($LASTEXITCODE -ne 0 -or $hits.Count -ne 1 -or $hits[0] -ne $expected) {
+                  throw "Không tìm được duy nhất tệp $expected."
+              }
+              Write-Host "Từ khi khởi động dịch vụ tới kết quả đầu tiên mất $($timer.ElapsedMilliseconds) ms."
+          }
+
+          New-Item -ItemType File -Path $before | Out-Null
+          try {
+              New-Service -Name Gonavo -BinaryPathName ('"{0}" service' -f $exe) -StartupType Manual | Out-Null
+              Test-GonavoStartup $before
+              $saved = Get-Item -LiteralPath $snapshot
+              if ($saved.Length -eq 0) { throw 'Bản lưu chỉ mục trống.' }
+              Stop-Service -Name Gonavo
+              Rename-Item -LiteralPath $before -NewName ([IO.Path]::GetFileName($after))
+              Test-GonavoStartup $after
+              if ((Get-Item -LiteralPath $snapshot).LastWriteTimeUtc -ne $saved.LastWriteTimeUtc) {
+                  throw 'Dịch vụ đã ghi lại chỉ mục sau một lần đổi tên.'
+              }
+              & .\scripts\test-attached-volumes.ps1 -Exe $exe -Internal $after
+          } finally {
+              foreach ($file in $before, $after) {
+                  if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
+              }
+              & $exe uninstall --service-only
+              if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $snapshot)) {
+                  throw 'Gỡ dịch vụ hoặc dọn chỉ mục thất bại.'
+              }
+          }

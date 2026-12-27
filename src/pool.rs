@@ -183,8 +183,16 @@ fn worker_loop(shared: Arc<Shared>, slot: Arc<WorkerSlot>) {
     }
 }
 
+thread_local! {
+    static ISOLATED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn isolate_worker() {
+    ISOLATED.set(true);
+}
+
 pub fn run_scan<F: Fn(usize) + Sync>(count: usize, work: F) {
-    if count <= 1 {
+    if count <= 1 || ISOLATED.get() {
         for index in 0..count {
             work(index);
         }
@@ -194,7 +202,7 @@ pub fn run_scan<F: Fn(usize) + Sync>(count: usize, work: F) {
 }
 
 pub fn run_drives<F: Fn(usize) + Sync>(count: usize, work: F) {
-    if count <= 1 {
+    if count <= 1 || ISOLATED.get() {
         for index in 0..count {
             work(index);
         }

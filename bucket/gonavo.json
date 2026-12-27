@@ -1,5 +1,5 @@
 {
-  "version": "0.2.55",
+  "version": "0.2.56",
   "description": "Fast Windows 10/11 NTFS file indexer and keyboard launcher written in Rust (Portable edition)",
   "homepage": "https://github.com/qivarnq3g/gonavo",
   "license": "GPL-3.0-only",
@@ -9,8 +9,8 @@
   ],
   "architecture": {
     "64bit": {
-      "url": "https://github.com/qivarnq3g/gonavo/releases/download/v0.2.55/Gonavo-Portable-v0.2.55-x64.zip",
-      "hash": "bb13633179b9afe60239a435b9381f7f6721bd42c3b5ec031e3a42151d99c4a4"
+      "url": "https://github.com/qivarnq3g/gonavo/releases/download/v0.2.56/Gonavo-Portable-v0.2.56-x64.zip",
+      "hash": "0f2523edda52070b5af4ae2cf578d994e23dcf2390bd841bad9fc63e7a7e637c"
     }
   },
   "bin": "Gonavo.exe",

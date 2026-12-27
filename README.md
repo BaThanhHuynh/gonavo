@@ -6,7 +6,7 @@
 
 <p align="center">
   Find and open any app, file or folder on Windows in a few keystrokes.<br>
-  A fast keyboard launcher with a live NTFS file index, written in Rust.
+  A fast keyboard launcher with live NTFS search and support for USB drives, written in Rust.
 </p>
 
 <p align="center">
@@ -33,22 +33,23 @@
   </picture>
 </p>
 
-Press `Alt+Space` anywhere in Windows, type a few letters and press `Enter`. Gonavo searches your installed apps, every file and folder on your NTFS drives, your browser bookmarks and Windows settings from one box, and answers most searches in a few milliseconds.
+Press `Alt+Space` anywhere in Windows, type a few letters and press `Enter`. Gonavo searches your installed apps, files and folders on local and attached drives, your browser bookmarks and Windows settings from one box, and answers most searches in a few milliseconds.
 
 ## Highlights
 
-- Instant file search on every NTFS drive. A small Windows service reads the NTFS Master File Table directly and follows the USN change journal, so new, renamed and deleted files show up within a fraction of a second, with no slow rescans.
-- Quick Switch. Press `Alt+Space` in standard Windows or WacOS Finder Open, Save or Select Folder dialogs to jump to a folder open in File Explorer or WacOS Finder, or search your NTFS index. Save dialogs keep the filename you typed.
+- Fast file search on internal NTFS drives. A small Windows service reads the NTFS Master File Table directly and follows the USN change journal, so new, renamed and deleted files show up within a fraction of a second, with no slow rescans.
+- Search USB drives, memory cards and external disks formatted as NTFS, exFAT, FAT32 or FAT. Gonavo detects mounted drives and builds a separate in-memory index in the background. Internal results can appear while a new drive is being scanned.
+- Quick Switch. Press `Alt+Space` in standard Windows or WacOS Finder Open, Save or Select Folder dialogs to jump to a folder open in File Explorer or WacOS Finder, or search your indexed drives. Save dialogs keep the filename you typed.
 - Forgiving search. Initials and fragments work (`vsc` finds Visual Studio Code, `ae` finds Adobe After Effects), accents are optional (`bao cao` finds "Báo cáo"), a dotted extension filters by file type (`report .pdf`), and Gonavo remembers which result you chose for each search.
 - One box for everyday tasks. Calculate, convert units and number bases, look up and translate words (`dict`, `ev`, `ve`, `tr`, with offline StarDict support), open websites and folders, search YouTube, Google Maps, Wikipedia or GitHub, lock or restart the PC, drag files out, and search inside documents.
 - Works from the terminal. `gonavo q` searches the same live index in about 20 to 35 ms from any terminal, with `--in <dir>` folder scoping, up to 1,000 results per drive, ASCII-safe JSON output and grep-style exit codes for scripts and automation.
-- Respects Windows permissions. The service checks every result against your account's NTFS permissions, so a standard user only sees files that account is allowed to see.
+- Respects Windows permissions. The service checks that your account can access each result before showing it.
 - Native and light. Built with Rust on Win32, Direct2D and Windows.UI.Composition: two executables of 2.9 to 3.5 MiB (3.0 to 3.7 MB, with a 3.7 MiB installer or 1.2 MiB portable zip), no .NET or Visual C++ runtime to install, and a Liquid Glass look that falls back to plain colors and software rendering on machines without blur or a GPU.
 - Speaks your language. English, Tiếng Việt, 简体中文, 日本語, Русский, 한국어, Español, Français and Deutsch, following the Windows display language by default.
 
 ## Install
 
-Gonavo runs on 64-bit (x64) Windows 11 and Windows 10 version 1809 or later; development and testing happen on Windows 11. File search covers fixed NTFS drives through the service, and USB drives, FAT32 and exFAT drives and mapped network drives through the search window.
+Gonavo runs on 64-bit (x64) Windows 11 and Windows 10 version 1809 or later; development and testing happen on Windows 11. File search covers local volumes with a Windows drive letter formatted as NTFS, exFAT, FAT32 or FAT, and mapped network drives.
 
 Download one edition from the [latest release](https://github.com/qivarnq3g/gonavo/releases/latest):
 
@@ -65,7 +66,7 @@ Download one edition from the [latest release](https://github.com/qivarnq3g/gona
 1. Run `Gonavo-Setup-<version>-x64.exe` and approve the administrator prompt, which Setup needs to register the indexing service.
 2. Press `Alt+Space` and start typing.
 
-Setup installs Gonavo in `C:\Program Files\Gonavo`, registers the `Gonavo` service that indexes your fixed NTFS drives, adds a Start menu shortcut, adds its folder to `PATH` for the [`gonavo` command](#command-line) and, unless you untick the option, starts Gonavo when you sign in to Windows. The search window itself runs without administrator rights.
+Setup installs Gonavo in `C:\Program Files\Gonavo`, registers the `Gonavo` service that indexes your local drives, adds a Start menu shortcut, adds its folder to `PATH` for the [`gonavo` command](#command-line) and, unless you untick the option, starts Gonavo when you sign in to Windows. The search window itself runs without administrator rights.
 
 To install from PowerShell instead, run the [install script](install.ps1). It downloads the latest Setup, checks its SHA-256 hash against the release's `SHA256SUMS.txt`, and runs it silently after the administrator prompt:
 
@@ -177,6 +178,8 @@ Settings are stored in `%APPDATA%\Gonavo`, or in the `data` folder of the portab
 
 Gonavo has no accounts, telemetry, analytics or crash reporting. Your file index, search history, learned choices and settings stay on your PC.
 
+The installed service keeps a local index snapshot for each internal NTFS volume using the change journal. It contains names, file and parent IDs, sizes and modification times. File contents and search queries stay out of these snapshots. The service creates the snapshot folder under the Windows system profile with access restricted to LocalSystem and administrators. Uninstalling the service removes its snapshots.
+
 Gonavo connects to the internet only in these cases:
 
 | When | What is sent, and where | How to turn it off |
@@ -246,25 +249,28 @@ flowchart LR
         mft[("NTFS Master<br>File Table")]
         usn[("USN change<br>journal")]
         index["In-memory index"]
+        saved[("Local index snapshot")]
     end
     window -- "named pipe" --> acl
     cli -- "named pipe" --> acl
     acl --> index
-    mft -- "scan at start" --> index
+    mft -->|first scan or rebuild| index
+    saved -->|restore at startup| index
     usn -- "live changes" --> index
 ```
 
-- The service scans the Master File Table of every fixed NTFS drive when it starts, then applies changes from the USN journal, so the index stays current without rescanning. A file with several hard links is listed under each of its names.
+- On the first run, the service scans the Master File Table of each internal NTFS volume that has a readable change journal. On later starts it checks the saved index and replays changes from the NTFS change journal. If the snapshot is damaged or the journal no longer covers the saved position, Gonavo rescans that volume. A file with several hard links is listed under each of its names.
+- Attached drives use a separate query channel and low-priority directory scans. The first scan has to finish before files appear. Gonavo refreshes the index after a batch of changes and releases it on removal. This index stays in memory. Drives connected after startup and local volumes without a readable NTFS journal use the same path. Reparse points are skipped.
 - The search window and the `gonavo query` command run under your own account and send queries to the service over a named pipe. The service impersonates the caller and returns only the files that account is allowed to see.
-- Drives the service does not index (USB, FAT32, exFAT and mapped network drives) are read by the search window under your own account with four parallel folder readers, into the same kind of in-memory index, so search, filters and ranking behave the same.
-- Apps come from the Start menu and the Windows apps folder, so app search works even when the service is not running.
+- Mapped network drives are read by the search window under your own account with four parallel folder readers, into the same kind of in-memory index, so search, filters and ranking behave the same.
+- Gonavo loads the Start menu and Windows apps folder separately from file search. Apps and calculator results can appear while the service prepares the file index. When started in the background, the launcher waits until the first time you open the search window to initialize its graphics device.
 - The interface is drawn with Direct2D and DirectWrite over a Windows.UI.Composition backdrop, with a Direct3D 11 refracting glass lens for Liquid Glass on hardware GPUs. Without backdrop blur or a hardware GPU, it falls back to Composition blur, plain translucent colors and software rendering (WARP). Release builds link the C runtime statically, so no runtime needs to be installed.
 
 Source layout, all under `src/`:
 
 | Area | Files |
 |---|---|
-| File index | `ntfs.rs` (Master File Table and USN journal), `catalog.rs` (index, scoping, cleanup filters and name search), `fuzzy.rs` (fzf-style scoring), `pool.rs` (fixed worker pool) |
+| File index | `ntfs.rs` (Master File Table and USN journal), `media.rs` (volume detection and background directory scans), `catalog.rs` (index, scoping, cleanup filters and name search), `fuzzy.rs` (fzf-style scoring), `pool.rs` (fixed worker pool) |
 | Service and command line | `service.rs`, `broker.rs`, `pipe.rs`, `visibility.rs` (permission check), `cli.rs` (`gonavo query`) |
 | Search window | `launcher_window.rs`, `launcher.rs`, `dialog.rs` (Open/Save Quick Switch), `drag.rs`, `usage.rs`, `menu.rs`, `shell.rs`, `icons.rs` |
 | Built-in tools | `calc.rs`, `content.rs`, `dict.rs` (online and offline StarDict dictionary), `web.rs`, `bookmarks.rs`, `actions.rs` |
@@ -296,8 +302,8 @@ Setup adds `C:\Program Files\Gonavo` to `PATH`, so `gonavo` works in any termina
 |---|---|
 | `.pdf .docx` | Keep only these extensions. Several extensions mean any of them |
 | `in: <text>` | Look inside documents (Office, text and source code). Best effort: scans up to 6,144 recently modified candidates across drives (with a dedicated quota for personal notes/Office and plain text scanned before compressed Office archives) or up to 4,096 files under `--in`, in parallel across up to 4 threads for up to 2.5 seconds |
-| `--in <dir>` | Limit search to one local NTFS folder (supports relative paths such as `.`; filtered inside the service before applying `-n`) |
-| `--exclude <dir>` | Skip a local NTFS folder and everything inside it (repeatable; excluded folders are also omitted from parent folder size totals) |
+| `--in <dir>` | Limit search to one local folder (supports relative paths such as `.`; filtered inside the service before applying `-n`) |
+| `--exclude <dir>` | Skip a local folder and everything inside it (repeatable; excluded folders are also omitted from parent folder size totals) |
 | `-n`, `--limit <N>` | Print at most N results. The default is 20 (up to 1,000 per drive) |
 | `--files`, `--folders` | Print only files, or only folders (filtered inside the service) |
 | `--exact` | Match the full file or folder name exactly (case- and accent-insensitive; no substring or fuzzy fallback) |
@@ -332,7 +338,7 @@ Plain output is UTF-8. PowerShell decodes the output of other programs with `[Co
 The following example summarizes when to use the command in a project.
 
 ```text
-To find files or folders by name, size or date across drives or large directory trees (or audit disk usage without walking the disk), run `gonavo q [words] [.ext] [--in <dir>] [--exclude <dir>] [-n N] [--files | --folders] [--exact] [--no-nested] [--max-depth N] [--min-size <size>] [--older-than <age|date>] [--sort name|size|modified] [--reverse] [--json]` instead of Get-ChildItem, dir /s, robocopy or find. It queries a live NTFS index in milliseconds, computes recursive folder sizes in `--json`, and returns up to 1,000 matches per drive; exit status 1 means nothing matched. Use built-in glob and grep tools for .gitignore-aware globs and source-code content search inside a small repository.
+To find files or folders by name, size or date across drives or large directory trees (or audit disk usage without walking the disk), run `gonavo q [words] [.ext] [--in <dir>] [--exclude <dir>] [-n N] [--files | --folders] [--exact] [--no-nested] [--max-depth N] [--min-size <size>] [--older-than <age|date>] [--sort name|size|modified] [--reverse] [--json]` instead of Get-ChildItem, dir /s, robocopy or find. It queries local file indexes, computes recursive folder sizes in `--json`, and returns up to 1,000 matches per drive; exit status 1 means nothing matched. Use built-in glob and grep tools for .gitignore-aware globs and source-code content search inside a small repository.
 ```
 
 ### All commands
@@ -392,7 +398,8 @@ Another app already uses the shortcut; PowerToys Run, for example, uses `Alt+Spa
 ### A file does not show up
 
 - The installer edition finds files through the `Gonavo` service. Settings > Search shows whether it is running; if it is stopped, start Gonavo in the Services app.
-- USB drives, FAT32 and exFAT drives and mapped network drives are read by the search window itself, a few seconds after it first sees the drive, and refreshed every minute (every 5 minutes for network drives). Only the first 400,000 items of each such drive are searched. Network shares without a drive letter are not searched. Check that the drive is enabled in Settings > Search.
+- Check that the drive is unlocked, has a drive letter, uses NTFS, exFAT, FAT32 or FAT, and is enabled in Settings > Search. Allow time for the first scan after plugging it in. Phones connected through MTP are unsupported.
+- Mapped network drives are read by the search window after its first search and refreshed at most every 5 minutes. Only the first 400,000 items of each network drive are searched. Network shares without a drive letter are not searched.
 - The portable edition searches files only while `Gonavo.exe` runs as administrator.
 - Files that your account is not allowed to see are left out on purpose.
 

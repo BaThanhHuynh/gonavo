@@ -5,9 +5,9 @@ use gonavo::{broker, launcher, launcher_window, service, update};
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 const VERSION: &str = concat!("Gonavo ", env!("CARGO_PKG_VERSION"));
 fn main() -> ExitCode {
@@ -253,7 +253,7 @@ fn sync_catalog(volume: &Volume) -> io::Result<Catalog> {
             if volume.refresh(&mut catalog, volume.journal()?)?.is_some() {
                 catalog.remove_unreachable();
                 if cursor != catalog.cursor {
-                    store_catalog(&path, &catalog)?;
+                    catalog.store(&path)?;
                 }
                 return Ok(catalog);
             }
@@ -270,7 +270,7 @@ fn sync_catalog(volume: &Volume) -> io::Result<Catalog> {
         let mut catalog = volume.build(volume.journal()?)?;
         if volume.refresh(&mut catalog, volume.journal()?)?.is_some() {
             catalog.remove_unreachable();
-            store_catalog(&path, &catalog)?;
+            catalog.store(&path)?;
             return Ok(catalog);
         }
     }
@@ -278,26 +278,4 @@ fn sync_catalog(volume: &Volume) -> io::Result<Catalog> {
         "Nhật ký NTFS thay đổi trong lúc lập chỉ mục. Hãy thử lại.",
         "The NTFS change journal moved while indexing. Try again.",
     )))
-}
-
-fn store_catalog(path: &Path, catalog: &Catalog) -> io::Result<()> {
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(io::Error::other)?;
-    let temporary = path.with_extension(format!(
-        "{}-{}.tmp",
-        std::process::id(),
-        timestamp.as_nanos()
-    ));
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)?;
-    let result = catalog.write(&file);
-    drop(file);
-    let result = result.and_then(|()| fs::rename(&temporary, path));
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
 }

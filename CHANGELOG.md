@@ -2,6 +2,80 @@
 
 Each version starts with a short summary, followed by a list of changes, written in every interface language: Vietnamese, English, Simplified Chinese, Japanese, Russian, Korean, Spanish, French and German. Gonavo shows the section that matches its interface language in Settings > Updates, and the release workflow publishes the same section on GitHub Releases.
 
+## v0.2.56
+
+### Tiếng Việt
+
+Gonavo nay có thể tìm tệp trên USB, thẻ nhớ và ổ gắn ngoài định dạng NTFS, exFAT, FAT32 hoặc FAT.
+
+- Khi Windows gán ký tự cho ổ, Gonavo tự quét ở chế độ nền. Trong lúc chờ, bạn vẫn có thể tìm tệp trên ổ trong máy. Khi rút ổ, Gonavo giải phóng bộ nhớ dùng cho chỉ mục của ổ đó.
+- Trình khởi chạy nhận phím tắt sớm hơn khi đăng nhập. Khi khởi động lại, dịch vụ dùng lại chỉ mục đã lưu của ổ NTFS trong máy nếu còn hợp lệ.
+- Danh sách ổ trong Cài đặt > Tìm kiếm tự cập nhật khi cắm hoặc rút ổ. Trang này cũng cuộn mượt hơn khi đổi chiều con lăn.
+
+### English
+
+Gonavo can now find files on USB drives, memory cards and external disks formatted as NTFS, exFAT, FAT32 or FAT.
+
+- Once Windows assigns a drive letter, Gonavo scans the drive in the background. You can search internal drives while the scan runs. Unplugging the drive frees the memory used by its index.
+- The launcher responds to the shortcut sooner after sign-in. When the service restarts, it reuses valid saved indexes for internal NTFS drives.
+- Settings > Search updates the drive list as you connect or disconnect drives. Scrolling is smoother when you reverse the mouse wheel.
+
+### 简体中文
+
+Gonavo 现在可以搜索采用 NTFS、exFAT、FAT32 或 FAT 格式的 U 盘、存储卡和外置硬盘上的文件。
+
+- Windows 分配盘符后，Gonavo 会自动在后台扫描该驱动器。扫描期间仍可搜索内置硬盘。拔出驱动器后，Gonavo 会释放其索引占用的内存。
+- 登录后，启动器能更早响应快捷键。服务重启时会复用内置 NTFS 驱动器上次保存的有效索引。
+- 连接或移除驱动器时，“设置 > 搜索”中的驱动器列表会自动更新。反向滚动鼠标滚轮时，页面滚动更加流畅。
+
+### 日本語
+
+NTFS、exFAT、FAT32、FAT 形式の USB メモリ、メモリーカード、外付けドライブのファイルを検索できるようになりました。
+
+- Windows がドライブ文字を割り当てると、Gonavo がバックグラウンドでスキャンを開始します。スキャン中も内蔵ドライブを検索できます。ドライブを取り外すと、インデックス用のメモリを解放します。
+- サインイン後、より早くショートカットキーを使えるようになりました。サービスの再起動時には、内蔵 NTFS ドライブの保存済みインデックスが有効であれば再利用します。
+- ドライブを接続したり取り外したりすると、「設定 > 検索」のドライブ一覧が自動で更新されます。マウスホイールの回転方向を変えたときのスクロールも滑らかになりました。
+
+### Русский
+
+Теперь Gonavo ищет файлы на USB-накопителях, картах памяти и внешних дисках с файловыми системами NTFS, exFAT, FAT32 и FAT.
+
+- Как только Windows назначает диску букву, Gonavo начинает фоновое сканирование. В это время можно искать файлы на внутренних дисках. При отключении диска Gonavo освобождает память, занятую его индексом.
+- После входа в систему сочетание клавиш для вызова Gonavo становится доступно раньше. При перезапуске служба повторно использует сохранённые индексы внутренних дисков NTFS, если они ещё действительны.
+- Список дисков в разделе «Настройки > Поиск» обновляется при подключении и отключении дисков. Прокрутка стала плавнее при смене направления вращения колёсика мыши.
+
+### 한국어
+
+이제 NTFS, exFAT, FAT32 또는 FAT로 포맷된 USB 드라이브, 메모리 카드 및 외장 디스크에서 파일을 검색할 수 있습니다.
+
+- Windows에서 드라이브 문자를 할당하면 Gonavo가 백그라운드에서 자동으로 드라이브를 검사합니다. 검사 중에도 내장 드라이브를 검색할 수 있습니다. 드라이브를 분리하면 색인에 사용하던 메모리를 해제합니다.
+- 로그인 후 더 빨리 단축키로 Gonavo를 열 수 있습니다. 서비스가 다시 시작될 때 저장된 내장 NTFS 드라이브 색인이 유효하면 그대로 사용합니다.
+- 드라이브를 연결하거나 분리하면 설정 > 검색의 드라이브 목록이 자동으로 갱신됩니다. 마우스 휠의 방향을 바꿀 때도 더 부드럽게 스크롤됩니다.
+
+### Español
+
+Gonavo ya permite buscar archivos en memorias USB, tarjetas de memoria y discos externos con formato NTFS, exFAT, FAT32 o FAT.
+
+- En cuanto Windows asigna una letra a la unidad, Gonavo la analiza en segundo plano. Mientras tanto, puedes buscar en las unidades internas. Al desconectar la unidad, Gonavo libera la memoria que ocupaba su índice.
+- El lanzador responde antes al atajo de teclado tras iniciar sesión. Al reiniciarse, el servicio reutiliza los índices guardados de las unidades NTFS internas si siguen siendo válidos.
+- La lista de unidades en Configuración > Búsqueda se actualiza al conectar o desconectar una unidad. El desplazamiento es más fluido al cambiar el sentido de giro de la rueda del ratón.
+
+### Français
+
+Gonavo peut désormais rechercher des fichiers sur les clés USB, les cartes mémoire et les disques externes au format NTFS, exFAT, FAT32 ou FAT.
+
+- Dès que Windows attribue une lettre au lecteur, Gonavo l’analyse en arrière-plan. Vous pouvez continuer à chercher sur les disques internes. Lorsque vous débranchez le lecteur, Gonavo libère la mémoire occupée par son index.
+- Le lanceur répond plus tôt au raccourci clavier après l’ouverture de session. Au redémarrage, le service réutilise les index enregistrés des disques NTFS internes s’ils sont encore valides.
+- La liste des lecteurs dans Paramètres > Recherche se met à jour à chaque branchement ou débranchement. Le défilement est plus fluide quand vous changez le sens de rotation de la molette.
+
+### Deutsch
+
+Gonavo findet jetzt Dateien auf USB-Sticks, Speicherkarten und externen Laufwerken mit NTFS, exFAT, FAT32 oder FAT.
+
+- Sobald Windows einen Laufwerksbuchstaben zuweist, durchsucht Gonavo das Laufwerk im Hintergrund. Währenddessen können Sie auf internen Laufwerken suchen. Beim Trennen des Laufwerks gibt Gonavo den Speicher für dessen Index frei.
+- Nach der Anmeldung reagiert Gonavo früher auf die Tastenkombination. Beim Neustart verwendet der Dienst gespeicherte Indizes interner NTFS-Laufwerke erneut, sofern sie noch gültig sind.
+- Beim Anschließen und Trennen von Laufwerken aktualisiert sich die Liste unter Einstellungen > Suche automatisch. Beim Richtungswechsel mit dem Mausrad läuft der Bildlauf flüssiger.
+
 ## v0.2.55
 
 ### Tiếng Việt

@@ -26,8 +26,8 @@ Search (no administrator needed):
     .pdf .docx              Keep only files with these extensions
     in: <text> [.docx]      Look inside documents (Office, text, code). Best effort: scans
                             recently modified candidates in parallel (notes/Office first)
-    --in <dir>              Limit search to one local NTFS folder
-    --exclude <dir>         Skip a local NTFS folder and everything inside it (repeatable)
+    --in <dir>              Limit search to one local folder
+    --exclude <dir>         Skip a local folder and everything inside it (repeatable)
     -n, --limit <N>         Print at most N results (default 20, up to 1000 per drive)
     --files, --folders      Print only files, or only folders
     --exact                 Match the full file or folder name exactly
@@ -80,8 +80,8 @@ Tìm kiếm (không cần quyền quản trị):
     .pdf .docx                Chỉ giữ tệp có các phần mở rộng này
     in: <nội dung> [.docx]    Tìm chữ bên trong tài liệu (Office, văn bản, mã nguồn). Chỉ quét
                               một phần, ưu tiên ghi chú và tệp Office mới sửa, chạy song song
-    --in <thư mục>            Giới hạn tìm kiếm trong một thư mục trên ổ NTFS cục bộ
-    --exclude <thư mục>       Loại trừ một thư mục trên ổ NTFS và mọi mục bên trong (lặp lại được)
+    --in <thư mục>            Giới hạn tìm kiếm trong một thư mục trên ổ cục bộ
+    --exclude <thư mục>       Loại trừ một thư mục trên ổ cục bộ và mọi mục bên trong (lặp lại được)
     -n, --limit <N>           In tối đa N kết quả (mặc định 20, tối đa 1000 mỗi ổ)
     --files, --folders        Chỉ in tệp, hoặc chỉ in thư mục
     --exact                   Khớp chính xác trọn tên tệp hoặc thư mục
@@ -870,8 +870,8 @@ fn resolve_dir(raw: &Path, flag: &str) -> io::Result<PathBuf> {
             format!(
                 "{flag} {}",
                 say(
-                    "chỉ hỗ trợ thư mục trên ổ đĩa NTFS cục bộ.",
-                    "only supports folders on local NTFS drives."
+                    "chỉ hỗ trợ thư mục trên ổ đĩa cục bộ.",
+                    "only supports folders on local drives."
                 )
             ),
         ));
@@ -884,8 +884,8 @@ fn resolve_dir(raw: &Path, flag: &str) -> io::Result<PathBuf> {
             format!(
                 "{flag} {}",
                 say(
-                    "chỉ hỗ trợ thư mục trên ổ đĩa NTFS cục bộ.",
-                    "only supports folders on local NTFS drives."
+                    "chỉ hỗ trợ thư mục trên ổ đĩa cục bộ.",
+                    "only supports folders on local drives."
                 )
             ),
         ));

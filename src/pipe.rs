@@ -182,6 +182,12 @@ impl Endpoint {
         }
     }
 
+    pub(crate) fn media() -> Self {
+        Self {
+            name: wide(r"\\.\pipe\Gonavo-media-v1"),
+        }
+    }
+
     pub fn listen(&self) -> io::Result<Server> {
         if !process_elevated()? {
             return Err(io::Error::from_raw_os_error(5));

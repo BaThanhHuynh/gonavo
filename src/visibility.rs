@@ -7,6 +7,7 @@ use std::io;
 use std::mem::size_of;
 use std::os::windows::io::AsRawHandle;
 use std::ptr::{null, null_mut};
+use std::sync::Arc;
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_SYNCHRONOUS_IO_NONALERT, NtOpenFile,
@@ -43,14 +44,40 @@ impl Hasher for U64Hasher {
 
 type FastKnownMap = HashMap<u64, Option<usize>, BuildHasherDefault<U64Hasher>>;
 
+#[derive(Clone)]
+pub(crate) enum FileIds {
+    Native,
+    Mapped(Arc<Vec<u64>>),
+    Fat,
+}
+
+impl FileIds {
+    fn expected(&self, id: u64) -> Option<u64> {
+        match self {
+            Self::Native => Some(id),
+            Self::Mapped(ids) => ids.get(id as usize).copied(),
+            Self::Fat => None,
+        }
+    }
+}
+
 pub struct Root {
     root: File,
+    ids: FileIds,
     directories: Vec<File>,
     known: FastKnownMap,
 }
 
 impl Root {
     pub fn open(volume_key: &str) -> io::Result<Self> {
+        Self::open_with_ids(volume_key, FileIds::Native, None)
+    }
+
+    pub(crate) fn open_with_ids(
+        volume_key: &str,
+        ids: FileIds,
+        serial: Option<u32>,
+    ) -> io::Result<Self> {
         let path = wide(&format!(r"\\?\Volume{{{volume_key}}}\"));
         let file = open_file(unsafe {
             CreateFileW(
@@ -63,8 +90,9 @@ impl Root {
                 null_mut(),
             )
         })?;
-        let (id, attributes) = identity(&file)?;
-        if id & ((1 << 48) - 1) != 5
+        let (id, attributes, actual) = identity(&file)?;
+        if serial.is_some_and(|s| s != actual)
+            || (!matches!(ids, FileIds::Fat) && id & ((1 << 48) - 1) != 5)
             || attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
                 != FILE_ATTRIBUTE_DIRECTORY
         {
@@ -72,9 +100,22 @@ impl Root {
         }
         Ok(Self {
             root: file,
+            ids,
             directories: Vec::new(),
             known: FastKnownMap::default(),
         })
+    }
+
+    pub(crate) fn into_directory(self) -> File {
+        self.root
+    }
+
+    fn child(&self, parent: &File, component: &Component) -> Option<File> {
+        let expected = self.ids.expected(component.id);
+        if expected.is_none() && !matches!(self.ids, FileIds::Fat) {
+            return None;
+        }
+        open_child(parent, component, expected)
     }
 
     pub fn visible(&mut self, components: &[Component]) -> bool {
@@ -87,7 +128,7 @@ impl Root {
                 Some(&known) => known,
                 None => {
                     let directory = parent.map_or(&self.root, |index| &self.directories[index]);
-                    let opened = open_child(directory, component).map(|file| {
+                    let opened = self.child(directory, component).map(|file| {
                         self.directories.push(file);
                         self.directories.len() - 1
                     });
@@ -106,7 +147,7 @@ impl Root {
             return known.is_some();
         }
         let directory = parent.map_or(&self.root, |index| &self.directories[index]);
-        let opened = open_child(directory, last);
+        let opened = self.child(directory, last);
         if last.directory {
             let entry = opened.map(|file| {
                 self.directories.push(file);
@@ -119,7 +160,11 @@ impl Root {
     }
 }
 
-fn open_child(parent: &File, component: &Component) -> Option<File> {
+pub(crate) fn open_child(
+    parent: &File,
+    component: &Component,
+    expected: Option<u64>,
+) -> Option<File> {
     let bytes = (component.name.len() * 2) as u16;
     let mut name = UNICODE_STRING {
         Length: bytes,
@@ -155,15 +200,16 @@ fn open_child(parent: &File, component: &Component) -> Option<File> {
         return None;
     }
     let file = open_file(handle).ok()?;
-    let (id, attributes) = identity(&file).ok()?;
-    (id == component.id && attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0).then_some(file)
+    let (id, attributes, _) = identity(&file).ok()?;
+    (expected.is_none_or(|value| value == id) && attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+        .then_some(file)
 }
 
-fn identity(file: &File) -> io::Result<(u64, u32)> {
+fn identity(file: &File) -> io::Result<(u64, u32, u32)> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
         return Err(io::Error::last_os_error());
     }
     let id = u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow);
-    Ok((id, info.dwFileAttributes))
+    Ok((id, info.dwFileAttributes, info.dwVolumeSerialNumber))
 }
